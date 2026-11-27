@@ -69,6 +69,13 @@ export class CaptureStore {
     return this.captures.get(captureId);
   }
 
+  /** 清除痕迹：丢弃选取缓存、图片缓存与全部抓包缓冲（不 detach 活动调试会话） */
+  clearCaches(): void {
+    this.lastPicks.clear();
+    this.imageCache.clear();
+    for (const cap of this.captures.values()) cap.requests.clear();
+  }
+
   findActiveByTab(tabId: number): Capture | undefined {
     for (const cap of this.captures.values()) {
       if (cap.tabId === tabId && cap.active) return cap;
@@ -153,6 +160,8 @@ export class UserMessageStore {
   private waitSeq = 0;
   private waiters: MessageWaiter[] = [];
   private lastReason: PresenceReleaseReason = null;
+  /** 消息被 AI 会话消费时的回执回调（index.ts 接线为 bridge 推送 message-status 事件） */
+  onDelivered: (messages: UserMessage[]) => void = () => {};
 
   push(payload: UserMessagePayload): UserMessage {
     const msg: UserMessage = {
@@ -165,6 +174,7 @@ export class UserMessageStore {
       clearTimeout(waiter.timer);
       this.lastReason = 'delivered';
       waiter.resolve({ messages: [msg], reason: 'delivered' });
+      this.onDelivered([msg]);
       return msg;
     }
     this.queue.push(msg);
@@ -178,6 +188,7 @@ export class UserMessageStore {
       const messages = this.queue;
       this.queue = [];
       this.lastReason = 'delivered';
+      this.onDelivered(messages);
       return Promise.resolve({ messages, reason: 'delivered' });
     }
     return new Promise((resolve) => {
@@ -230,6 +241,11 @@ export class UserMessageStore {
 
   get pendingCount(): number {
     return this.queue.length;
+  }
+
+  /** 清除痕迹：丢弃未消费的用户消息（在途 waiter 不动） */
+  clearQueue(): void {
+    this.queue = [];
   }
 
   /** 只读查看最近积压消息（不消费、不移除） */
