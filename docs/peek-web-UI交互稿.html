@@ -193,7 +193,17 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
 .pk-chat-head .avatar{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#8b5cf6,#4cc2ff);display:flex;align-items:center;justify-content:center;flex:none;font-size:13px}
 .pk-chat-title{flex:none;font-size:12.5px;font-weight:700}
 .pk-chat-status{flex:1;min-width:0;display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--pk-text-faint);overflow:hidden;white-space:nowrap}
-.pk-chat-status .dot{width:6px;height:6px;border-radius:50%;background:var(--pk-green);box-shadow:0 0 5px var(--pk-green);flex:none}
+.pk-presence{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid var(--pk-border);cursor:pointer;transition:background .15s}
+.pk-presence:hover{background:rgba(255,255,255,.06)}
+.pk-presence .dot{width:6px;height:6px;border-radius:50%;flex:none}
+.pk-presence.p-waiting .dot{background:var(--pk-green);box-shadow:0 0 5px var(--pk-green);animation:pk-pulse 1.6s infinite}
+.pk-presence.p-waiting{color:#6ee7b7}
+.pk-presence.p-idle .dot{background:#8b949e}
+.pk-presence.p-idle{color:var(--pk-text-dim)}
+.pk-presence.p-gone .dot{background:#f87171;box-shadow:0 0 5px rgba(248,113,113,.7)}
+.pk-presence.p-gone{color:#f87171;border-color:rgba(248,113,113,.35)}
+.pk-select{background:rgba(0,0,0,.3);border:1px solid var(--pk-border);border-radius:7px;color:var(--pk-text);font-size:11px;padding:4px 6px;outline:none;max-width:130px}
+.pk-select option{background:var(--pk-bg-solid)}
 .pk-icon-btn{flex:none;width:26px;height:26px;border:none;background:transparent;color:var(--pk-text-dim);cursor:pointer;border-radius:7px;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center}
 .pk-icon-btn:hover{background:rgba(255,255,255,.09);color:var(--pk-text)}
 .pk-icon-btn svg{width:14px;height:14px}
@@ -214,6 +224,10 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
 .pk-msg.ai{align-self:flex-start;background:rgba(255,255,255,.07);border:1px solid var(--pk-border);color:var(--pk-text);border-bottom-left-radius:4px}
 .pk-msg.ai code{font:11px var(--pk-mono);background:rgba(0,0,0,.35);padding:1px 5px;border-radius:4px;color:#6ee7b7}
 .pk-msg.sys{align-self:center;background:none;color:var(--pk-text-faint);font-size:10.5px;padding:2px 8px;text-align:center}
+.pk-msg-status{align-self:flex-end;font-size:10px;color:var(--pk-text-faint);margin-top:-4px;display:flex;align-items:center;gap:4px;animation:pk-msgin .18s ease}
+.pk-msg-status .tick{letter-spacing:-2px}
+.pk-msg-status.s-received{color:#9aa1b5}
+.pk-msg-status.s-replied{color:#6ee7b7}
 .pk-typing{display:inline-flex;gap:4px;padding:4px 2px}
 .pk-typing i{width:5px;height:5px;border-radius:50%;background:var(--pk-text-dim);animation:pk-blink 1.2s infinite}
 .pk-typing i:nth-child(2){animation-delay:.2s}
@@ -273,7 +287,7 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
 .pk-pop-row{display:flex;align-items:center;gap:9px;padding:9px 4px;font-size:12px;color:var(--pk-text-dim);border-bottom:1px solid rgba(255,255,255,.05)}
 .pk-pop-row:last-child{border-bottom:none}
 .pk-pop-row svg{width:14px;height:14px;flex:none;opacity:.7}
-.pk-pop-row .grow{flex:1}
+.pk-pop-row .grow{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pk-switch{width:32px;height:18px;border-radius:9px;background:rgba(16,185,129,.9);position:relative;cursor:pointer;flex:none;transition:background .15s}
 .pk-switch::after{content:"";position:absolute;top:2px;left:16px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s}
 .pk-switch.off{background:rgba(255,255,255,.15)}
@@ -301,6 +315,29 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
 .pk-note .old b{color:#f87171;font-weight:600}
 .pk-note .new b{color:#6ee7b7;font-weight:600}
 .pk-note .tagline{display:inline-block;font-size:10px;border:1px solid var(--pk-border);color:var(--pk-text-faint);border-radius:999px;padding:1px 8px;margin-left:6px}
+
+/* ---- 清除确认弹层 ---- */
+#pk-wipe-modal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(10,12,18,.55);backdrop-filter:blur(3px);z-index:9600}
+#pk-wipe-modal.show{display:flex}
+.pk-wipe-card{width:min(360px,90vw);background:var(--pk-bg-solid);border:1px solid var(--pk-border);border-radius:14px;box-shadow:var(--pk-shadow);color:var(--pk-text);overflow:hidden;animation:pk-pop .2s ease}
+.pk-wipe-head{display:flex;align-items:center;gap:9px;padding:13px 16px;border-bottom:1px solid var(--pk-border)}
+.pk-wipe-head .ic{width:28px;height:28px;border-radius:9px;background:rgba(248,113,113,.14);display:flex;align-items:center;justify-content:center;flex:none}
+.pk-wipe-head .ic svg{width:15px;height:15px}
+.pk-wipe-head b{font-size:13.5px}
+.pk-wipe-list{padding:10px 16px 4px}
+.pk-wipe-item{display:flex;gap:9px;padding:7px 0;font-size:12px;color:var(--pk-text-dim);border-bottom:1px solid rgba(255,255,255,.05)}
+.pk-wipe-item:last-child{border-bottom:none}
+.pk-wipe-item .dot{width:6px;height:6px;border-radius:50%;background:#f87171;margin-top:7px;flex:none}
+.pk-wipe-item b{color:var(--pk-text);font-weight:600;display:block;font-size:12px}
+.pk-wipe-item span{font-size:11px;color:var(--pk-text-faint)}
+.pk-wipe-note{margin:6px 16px 0;padding:8px 10px;background:rgba(251,191,36,.07);border:1px solid rgba(251,191,36,.25);border-radius:8px;font-size:11px;color:#d9b96a;line-height:1.6}
+.pk-wipe-actions{display:flex;gap:8px;padding:12px 16px 14px}
+.pk-wipe-actions .pk-btn.danger{background:rgba(248,113,113,.16);border-color:rgba(248,113,113,.45);color:#f87171;font-weight:600}
+.pk-wipe-actions .pk-btn.danger:hover{background:rgba(248,113,113,.28)}
+#pop-wipe-row .grow{color:#f87171}
+#pop-wipe-row svg{stroke:#f87171;opacity:.85}
+#pop-wipe-row .link{color:#f87171}
+#pop-wipe-row .link:hover{color:#fca5a5}
 
 /* ---- Toast ---- */
 #pk-toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%) translateY(16px);opacity:0;
@@ -424,13 +461,13 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
     <div class="pk-pop-modes">
       <button class="pk-mode-card g" id="pop-locate">
         <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#6ee7b7" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/><circle cx="12" cy="12" r="3"/></svg></span>
-        <b>选取元素</b><span>点页面元素 → 结果卡：源码路径 / 打开编辑器 / 问 AI</span><span class="pk-kbd">⌥ G</span>
+        <b>选取元素</b><span style="white-space:nowrap">点元素 → 源码路径 / 编辑器 / 问 AI</span><span class="pk-kbd">⌥ G</span>
       </button>
     </div>
     <div class="pk-pop-rows">
       <div class="pk-pop-row">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span class="grow">授权当前标签页<span style="color:var(--pk-text-faint);font-size:10.5px">（DOM 操作 / 抓包）</span></span>
+        <span class="grow">授权当前标签页<span style="color:var(--pk-text-faint);font-size:10.5px">（DOM / 抓包）</span></span>
         <span class="pk-kbd">⌥ A</span>
         <span class="pk-switch" id="pop-auth"></span>
       </div>
@@ -444,8 +481,24 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
         <span class="grow">连接设置</span><span class="link">端口 9427 ›</span>
       </div>
       <div class="pk-pop-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+        <span class="grow">打开编辑器</span>
+        <select class="pk-select" id="pop-editor">
+          <option value="VS Code" selected>VS Code</option>
+          <option value="Cursor">Cursor</option>
+          <option value="Qoder">Qoder</option>
+          <option value="Trae">Trae</option>
+          <option value="WebStorm">WebStorm（未检测到）</option>
+          <option value="自定义">自定义…</option>
+        </select>
+      </div>
+      <div class="pk-pop-row">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10"/></svg>
         <span class="grow">断开连接</span><span class="link">不再自动重连</span>
+      </div>
+      <div class="pk-pop-row" id="pop-wipe-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+        <span class="grow">清除痕迹并重置</span><span class="link" id="pop-wipe">清除…</span>
       </div>
     </div>
     <div class="pk-pop-foot">读取类工具免授权 · 源码定位需页面接入开发态适配器（仅开发构建）</div>
@@ -473,7 +526,7 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
       <div class="pk-note">
         <h4><span class="n">4</span>定位结果卡：从“一个标签”到“可行动”<span class="tagline">定位</span></h4>
         <p class="old">现状：命中后只画紫框 + 22px 小标签，路径看不全、不能复制，结果主要给 MCP 侧。</p>
-        <p class="new">新稿：弹出<b>结果卡</b>：组件名、完整 <b>file:line:col</b>、<b>复制路径</b>、<b>在 VS Code 打开</b>，以及一键 <b>“问 AI”</b>——把定位结果直接带进对话面板，两个功能形成闭环。</p>
+        <p class="new">新稿：弹出<b>结果卡</b>：组件名、完整 <b>file:line:col</b>、<b>复制路径</b>、<b>在编辑器中打开</b>（跟随 Popup 的编辑器选择，带打开中 / 已打开✓ / 重试状态），以及一键 <b>“问 AI”</b>——把定位结果直接带进对话面板，两个功能形成闭环。</p>
       </div>
       <div class="pk-note">
         <h4><span class="n">5</span>失败态设计：适配器未接入<span class="tagline">定位</span></h4>
@@ -483,7 +536,7 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
       <div class="pk-note">
         <h4><span class="n">6</span>对话面板：上下文 + 状态 + 流式回复<span class="tagline">对话</span></h4>
         <p class="old">现状：标题栏只有一行 selector 文本；回复整段一次性砸进来；发送后无任何“AI 正在处理”反馈。</p>
-        <p class="new">新稿：<b>目标元素 chip</b>（tag + selector + 一键重选）；<b>MCP 连接状态</b>常显；<b>快捷提问 chips</b> 降低开口成本；回复带<b>打字指示器 + 流式光标</b>；保留拖拽 / 拉伸 / 大小窗。</p>
+        <p class="new">新稿：<b>目标元素 chip</b>（tag + selector + 一键重选）；<b>presence 参考徽章</b>（在线 / 状态未知，已结束仅限显式挂断）；<b>快捷提问 chips</b> 降低开口成本；回复带<b>打字指示器 + 流式光标</b>，每条消息带<b>投递状态勾</b>；保留拖拽 / 拉伸 / 大小窗。</p>
       </div>
       <div class="pk-note">
         <h4><span class="n">7</span>对话可最小化：浮球 + 未读角标<span class="tagline">对话</span></h4>
@@ -506,8 +559,44 @@ body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
         <p class="new">新稿：抓 <b>⠿ 把手</b>自由拖拽，松手<b>磁吸最近的边</b>（左右边自动竖排）——不做完全自由悬浮，HUD 停在页面中间会永久挡内容，贴边也是隐藏的前提。点 <b>˅</b> 缩出屏幕只留 10px 发光边条；<b>悬停边条浮出预览，点击才正式恢复</b>，预览态下的点击不触发按钮功能，防误操作。</p>
       </div>
       <div class="pk-note">
-        <h4><span class="n">11</span>落地备注<span class="tagline">工程</span></h4>
+        <h4><span class="n">11</span>清除痕迹并重置：危险操作的克制表达<span class="tagline">Popup</span></h4>
+        <p class="old">现状：无清除入口；配置或状态异常只能重装插件。</p>
+        <p class="new">新稿：Popup 底部次级行，红色弱化摆放，不与常用开关同排；点击弹<b>确认层列清单</b>（授权记录 / 元素与对话快照 / 抓包缓存 / 偏好设置），并明示会<b>通知 MCP 同步清服务端缓存</b>——只清 chrome.storage 是清一半，范围必须诚实。确认后偏好恢复默认、会话态全部清空。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">12</span>对齐代码迭代：结果面板 / 多编辑器 / presence<span class="tagline">同步</span></h4>
+        <p class="old">代码新增：① 选取后在元素旁弹<b>结果面板</b>（showPickPanel）；② <b>多编辑器打开</b>（VS Code / Cursor / Qoder / Trae / WebStorm，Popup 下拉选择 + 可用性检测）；③ <b>presence 心跳</b>（waiting / idle / gone 三态徽章，12s 无心跳降级离线，挂断追加系统气泡）。</p>
+        <p class="new">本稿已同步：结果卡编辑器按钮跟随 Popup 选择并带打开中→已打开✓状态机；对话面板接入 presence 徽章与消息队列语义（后续第 13 条对 presence 做了弱化修正）。注意两个状态概念别混：Dock 绿点 = MCP 服务连接，徽章 = AI 会话状态。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">13</span>presence 弱化：徽章降为参考，准确性交给消息层<span class="tagline">对话</span></h4>
+        <p class="old">问题：三态徽章用心跳采样瞬态，实测基本不准；尤其 12s 超时被判成"AI 已结束"，把<b>证据缺失当成缺席证据</b>，误导用户放弃发送。</p>
+        <p class="new">修正：① 徽章只做参考信号——新鲜心跳=绿"AI 在线"，超时=灰"<b>状态未知</b>"（中性，不判死），红"已结束"<b>仅由服务端显式挂断事件触发</b>；② 每条消息带<b>事件驱动的投递状态</b>：✓已入队 → ✓✓已被 AI 接收 → ✓✓已回复，每步都有确切依据；③ 任何状态都允许发送（队列兜底），发送决策不再依赖徽章。代码侧对应：超时降级目标 gone→unknown，回执协议加 delivered 事件。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">14</span>落地备注<span class="tagline">工程</span></h4>
         <p>本稿为纯交互演示：AI 回复为模拟流式输出，源码映射来自演示页的 data 属性。落地时样式仍全部内联注入（内容脚本无构建依赖），配色收敛为 CSS 变量便于统一调整；↑↓ 层级导航与结果卡是纯 content.ts 增量，不需要动协议。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 清除确认弹层 -->
+  <div id="pk-wipe-modal" data-peek-ui>
+    <div class="pk-wipe-card">
+      <div class="pk-wipe-head">
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span>
+        <b>清除痕迹并重置？</b>
+      </div>
+      <div class="pk-wipe-list">
+        <div class="pk-wipe-item"><span class="dot"></span><div><b>授权记录</b><span>所有标签页的 DOM 操作 / 抓包授权</span></div></div>
+        <div class="pk-wipe-item"><span class="dot"></span><div><b>元素与对话快照</b><span>已选元素上下文、聊天记录、源码定位缓存</span></div></div>
+        <div class="pk-wipe-item"><span class="dot"></span><div><b>抓包缓存</b><span>已捕获的请求与图片数据</span></div></div>
+        <div class="pk-wipe-item"><span class="dot"></span><div><b>偏好设置</b><span>端口、Dock 位置、快捷键与授权开关 → 恢复默认</span></div></div>
+      </div>
+      <div class="pk-wipe-note">将同时通知本地 MCP 服务清除服务端缓存（元素注册表 / 选取结果 / 抓包数据），确保两端都清干净。此操作不可撤销。</div>
+      <div class="pk-wipe-actions">
+        <button class="pk-btn" id="wipe-cancel">取消</button>
+        <button class="pk-btn danger" id="wipe-confirm">确认清除</button>
       </div>
     </div>
   </div>
@@ -537,6 +626,9 @@ const state = {
   unread: 0,
   aiBusy: false,
   hotkeys: true,
+  editorLabel: "VS Code",
+  presence: "waiting",   // waiting | idle | gone
+  msgQueue: [],
 };
 
 /* ---------- 工具 ---------- */
@@ -692,6 +784,7 @@ document.addEventListener("keydown",(ev)=>{
   const ae=document.activeElement;
   const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName||"") || ae?.isContentEditable === true;
   if(ev.key==="Escape"){
+    if($("#pk-wipe-modal").classList.contains("show")){ closeWipeModal(); return; }
     if(state.mode){ stopMode(); return; }
     if($("#pk-notes").classList.contains("show")){ $("#pk-notes").classList.remove("show"); return; }
     if(state.resultCard){ closeResultCard(); return; }
@@ -768,14 +861,24 @@ function showLocateResult(el){
       '<div class="pk-src-meta"><span>元素 <b>'+labelOf(el)+'</b></span><span>匹配 <b>1 / 1</b></span><span>适配器 <b>react-dev</b></span></div>'+
       '<div class="pk-card-actions">'+
         '<button class="pk-btn" data-act="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制路径</button>'+
-        '<button class="pk-btn" data-act="vscode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>VS Code</button>'+
+        '<button class="pk-btn" data-act="editor" title="在编辑器中打开"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg><span id="pk-editor-label">'+state.editorLabel+'</span></button>'+
         '<button class="pk-btn violet" data-act="ask"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>问 AI</button>'+
       '</div>';
     card.addEventListener("click",(ev)=>{
       const act=ev.target.closest("[data-act]")?.getAttribute("data-act");
       if(act==="close") closeResultCard();
       if(act==="copy"){ navigator.clipboard?.writeText(raw).catch(()=>{}); toast("已复制 "+raw); }
-      if(act==="vscode") toast("已唤起 VS Code 打开 "+file+":"+line+"（演示）");
+      if(act==="editor"){
+        const btn=ev.target.closest("[data-act]");
+        const label=btn.querySelector("#pk-editor-label");
+        if(btn.disabled) return;
+        btn.disabled=true; label.textContent="打开中…";
+        setTimeout(()=>{
+          label.textContent="已打开 ✓";
+          toast("已在 "+state.editorLabel+" 打开 "+file+":"+line+"（演示）");
+          setTimeout(()=>{ btn.disabled=false; label.textContent=state.editorLabel; },1500);
+        },650);
+      }
       if(act==="ask"){ const t=state.pinEl; closeResultCard(); openChat(t); }
     });
   }else{
@@ -834,7 +937,7 @@ function openChat(el){
     '<div class="pk-chat-head" id="pk-chat-drag">'+
       '<span class="avatar">✦</span>'+
       '<span class="pk-chat-title">元素对话</span>'+
-      '<span class="pk-chat-status"><span class="dot"></span><span id="pk-chat-conn">MCP 已连接 · AI 会话等待中</span></span>'+
+      '<span class="pk-chat-status"><span class="pk-presence p-waiting" id="pk-presence" title="AI 会话参考信号（演示：点击循环 在线→状态未知→显式挂断）。准确投递状态看消息下方的勾"><span class="dot"></span><span id="pk-presence-label">AI 在线</span></span></span>'+
       '<button class="pk-icon-btn" id="pk-chat-size" title="小窗 / 大窗"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>'+
       '<button class="pk-icon-btn" id="pk-chat-min" title="最小化">—</button>'+
       '<button class="pk-icon-btn" id="pk-chat-close" title="关闭">✕</button>'+
@@ -858,7 +961,8 @@ function openChat(el){
   const p=placeNear(b,chatPanel.offsetWidth,chatPanel.offsetHeight);
   chatPanel.style.left=p.x+"px"; chatPanel.style.top=p.y+"px";
   refreshTarget();
-  addMsg("sys","消息将发送给正在等待的 AI 会话（wait_for_user_message）");
+  applyPresence();
+  addMsg("sys","消息先入队，由 AI 会话消费（wait_for_user_message）；投递状态看气泡下方的勾");
 
   $("#pk-chat-close").addEventListener("click",closeChat);
   $("#pk-chat-min").addEventListener("click",minimizeChat);
@@ -867,6 +971,7 @@ function openChat(el){
     applyChatSize();
   });
   $("#pk-t-repick").addEventListener("click",()=>startMode("chat"));
+  $("#pk-presence").addEventListener("click",cyclePresence);
   $("#pk-chips").addEventListener("click",(ev)=>{
     const chip=ev.target.closest(".pk-chip");
     if(chip) sendChat(chip.textContent);
@@ -899,8 +1004,44 @@ function applyChatSize(){
 function closeChat(){
   chatPanel?.remove(); chatPanel=null;
   state.chatCtx=null; state.chatMin=false; state.unread=0;
+  state.presence="waiting"; state.msgQueue=[];
   $("#pk-chat-orb").style.display="none";
   if(!state.resultCard) clearPin();
+}
+/* presence 降级为参考信号：新鲜心跳=在线；超时=状态未知（不判死）；已结束仅由显式挂断触发 */
+const PRESENCE_UI={
+  waiting:{cls:"p-waiting",label:"AI 在线"},
+  idle:{cls:"p-idle",label:"状态未知"},
+  gone:{cls:"p-gone",label:"AI 已结束"},
+};
+function applyPresence(){
+  const badge=$("#pk-presence");
+  if(!badge) return;
+  const ui=PRESENCE_UI[state.presence];
+  badge.className="pk-presence "+ui.cls;
+  $("#pk-presence-label").textContent=ui.label;
+}
+function cyclePresence(){
+  const order=["waiting","idle","gone"];
+  const prev=state.presence;
+  state.presence=order[(order.indexOf(prev)+1)%order.length];
+  applyPresence();
+  if(state.presence==="idle"&&prev!=="idle"){
+    addMsg("sys","心跳超时，状态未知——不代表会话已结束，消息仍可入队");
+  }
+  if(state.presence==="gone"&&prev!=="gone"){
+    addMsg("sys","AI 会话已结束（服务端显式挂断事件，非超时推断）");
+  }
+  if(state.presence==="waiting"&&prev!=="waiting"){
+    addMsg("sys","收到新鲜心跳，AI 在线");
+    if(state.msgQueue.length){
+      const pending=state.msgQueue[state.msgQueue.length-1];
+      state.msgQueue.forEach((m)=>setMsgStatus(m.statusEl,"received"));
+      state.msgQueue=[];
+      addMsg("sys","消费队列中最新一条消息");
+      simulateReply(pending.text,pending.statusEl);
+    }
+  }
 }
 function minimizeChat(){
   state.chatMin=true; chatPanel.style.display="none";
@@ -935,12 +1076,34 @@ function addMsg(role,text){
   list.scrollTop=list.scrollHeight;
   return div;
 }
+function setMsgStatus(el,stage){
+  if(!el) return;
+  const map={queued:{cls:"",text:"✓ 已入队",tip:"消息已持久入队，AI 上线后消费"},
+             received:{cls:"s-received",text:"✓✓ 已被 AI 接收",tip:"AI 会话已消费该消息"},
+             replied:{cls:"s-replied",text:"✓✓ 已回复",tip:"AI 已针对该消息回复"}};
+  const s=map[stage];
+  el.className="pk-msg-status "+s.cls;
+  el.innerHTML='<span class="tick">'+s.text.split(" ")[0]+'</span>'+s.text.split(" ")[1];
+  el.title=s.tip;
+}
 function sendChat(text){
   if(!state.chatCtx){ addMsg("sys","请先重选元素"); return; }
   addMsg("user",text);
-  if(state.aiBusy){ addMsg("sys","AI 正在回复上一条，请稍候…"); return; }
+  const statusEl=document.createElement("div");
+  list_ref().appendChild(statusEl);
+  setMsgStatus(statusEl,"queued");
+  list_ref().scrollTop=list_ref().scrollHeight;
+  if(state.presence!=="waiting"){
+    state.msgQueue.push({text,statusEl});
+    addMsg("sys",state.presence==="gone"?"会话已结束，消息保留在队列，AI 新会话上线后消费":"状态未知，消息已入队，不影响发送");
+    return;
+  }
+  if(state.aiBusy){ addMsg("sys","AI 正在回复上一条，请稍候…"); state.msgQueue.push({text,statusEl}); return; }
+  simulateReply(text,statusEl);
+}
+function list_ref(){ return $("#pk-chat-list"); }
+function simulateReply(text,statusEl){
   state.aiBusy=true;
-  $("#pk-chat-conn").textContent="AI 正在思考…";
   const list=$("#pk-chat-list");
   const holder=document.createElement("div");
   holder.className="pk-msg ai";
@@ -948,6 +1111,7 @@ function sendChat(text){
   list.appendChild(holder); list.scrollTop=list.scrollHeight;
   const reply=makeReply(text,state.chatCtx);
   setTimeout(()=>{
+    setMsgStatus(statusEl,"received");
     holder.innerHTML="";
     const span=document.createElement("span");
     const caret=document.createElement("span"); caret.className="pk-caret";
@@ -960,8 +1124,12 @@ function sendChat(text){
       if(i>=reply.length){
         clearInterval(timer); caret.remove();
         state.aiBusy=false;
-        $("#pk-chat-conn").textContent="MCP 已连接 · AI 会话等待中";
+        setMsgStatus(statusEl,"replied");
         if(state.chatMin){ state.unread++; updateUnread(); }
+        if(state.presence==="waiting"&&state.msgQueue.length){
+          const next=state.msgQueue.shift();
+          simulateReply(next.text,next.statusEl);
+        }
       }
     },28);
   },700+Math.random()*500);
@@ -1107,6 +1275,27 @@ function toggleHotkeys(){
   toast(state.hotkeys?"键盘快捷键已开启":"键盘快捷键已关闭（Esc 与模式内按键仍可用）");
 }
 $("#pop-hotkeys").addEventListener("click",toggleHotkeys);
+$("#pop-editor").addEventListener("change",(ev)=>{
+  state.editorLabel=ev.target.value;
+  const label=document.getElementById("pk-editor-label");
+  if(label) label.textContent=state.editorLabel;
+  toast("编辑器已切换："+state.editorLabel);
+});
+/* 清除痕迹并重置：确认弹层 + 演示态复位 */
+function closeWipeModal(){ $("#pk-wipe-modal").classList.remove("show"); }
+$("#pop-wipe").addEventListener("click",()=>$("#pk-wipe-modal").classList.add("show"));
+$("#wipe-cancel").addEventListener("click",closeWipeModal);
+$("#pk-wipe-modal").addEventListener("click",(ev)=>{ if(ev.target===ev.currentTarget) closeWipeModal(); });
+$("#wipe-confirm").addEventListener("click",()=>{
+  stopMode(); closeResultCard(); closeChat();
+  state.hotkeys=true; $("#pop-hotkeys").classList.remove("off");
+  $("#pop-auth").classList.add("off");
+  dockState.edge="bottom"; dockState.along=innerWidth/2; dockState.hidden=false; dockState.preview=false; dockApply();
+  state.editorLabel="VS Code"; $("#pop-editor").value="VS Code";
+  $("#pk-popup").style.display="none";
+  closeWipeModal();
+  toast("已清除痕迹并重置（已同步通知 MCP 清服务端缓存，演示）");
+});
 $("#dock-notes").addEventListener("click",()=>$("#pk-notes").classList.toggle("show"));
 $("#notes-close").addEventListener("click",()=>$("#pk-notes").classList.remove("show"));
 })();
