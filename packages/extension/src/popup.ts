@@ -9,7 +9,7 @@ const STATE_TEXT: Record<string, string> = {
 interface Status {
   state: string;
   port: number;
-  hasToken: boolean;
+  enabled: boolean;
   authorizedTabs: number[];
   capturingTabs: number[];
 }
@@ -21,7 +21,7 @@ async function refresh(): Promise<void> {
   $('state').textContent = STATE_TEXT[s.state] ?? s.state;
   ($('port') as HTMLInputElement).value = String(s.port || 9427);
   const meta: string[] = [];
-  meta.push(s.hasToken ? '令牌已保存' : '尚未配置令牌');
+  meta.push(s.enabled ? '自动直连已开启' : '已手动断开');
   if (s.authorizedTabs.length) meta.push(`已授权标签页: ${s.authorizedTabs.join(', ')}`);
   if (s.capturingTabs.length) meta.push(`抓包中: ${s.capturingTabs.join(', ')}`);
   $('meta').textContent = meta.join('　|　');
@@ -29,9 +29,7 @@ async function refresh(): Promise<void> {
 
 $('save').addEventListener('click', async () => {
   const port = Number(($('port') as HTMLInputElement).value) || 9427;
-  const token = ($('token') as HTMLInputElement).value.trim();
-  await chrome.runtime.sendMessage({ type: 'popup-config', port, token });
-  ($('token') as HTMLInputElement).value = '';
+  await chrome.runtime.sendMessage({ type: 'popup-config', port });
   setTimeout(refresh, 500);
 });
 

@@ -1,6 +1,6 @@
 <title>PageBridge：AI 网页控制与数据采集 MCP 产品需求文档</title>
 
-**文档版本：**v0.1　**日期：**2026-11-26　**状态：**方案评审稿　**产品名：**PageBridge（暂定）
+**文档版本：**v0.2　日期：2026-11-27　**状态：**方案评审稿　**产品名：**PageBridge（暂定）
 
 **核心结论：**需求可行。建议采用“Chrome MV3 扩展 + 本地 TypeScript/Node.js MCP 服务”：AI 客户端通过 stdio 调用 MCP，服务通过仅监听本机的 WebSocket 与扩展通信；扩展用内容脚本读取和操作 DOM，用可选的 **chrome.debugger** 能力抓取请求与响应。MVP 优先打通页面读取、DOM 操作、XHR/fetch 抓包和图片导出，不做远程控制与请求篡改。
 
@@ -21,7 +21,7 @@
 
 ## 版本边界
 
-<table><colgroup><col/><col/></colgroup><thead><tr><th vertical-align="top"><b>范围</b></th><th vertical-align="top"><b>内容</b></th></tr></thead><tbody><tr><td vertical-align="top"><b>P0 / MVP</b></td><td vertical-align="top"><ul><li>本地配对、连接状态、标签页列举与选择。</li><li>当前动态 HTML、页面信息、CSS 选择器查询、DOM 属性读取。</li><li>点击、输入、滚动；抓取 XHR/fetch 等网络请求及响应体。</li><li>DOM 图片与已捕获网络图片的枚举、去重、筛选和批量导出。</li></ul></td></tr><tr><td vertical-align="top"><b>P1</b></td><td vertical-align="top"><ul><li>WebSocket 帧、CSS 背景图、同源 iframe、部分 Shadow DOM 支持。</li><li>元素高亮、元素截图、页面截图、HAR 导出、网络重放。</li><li>受控的主世界 JavaScript 执行，默认关闭并单独授权。</li></ul></td></tr><tr><td vertical-align="top"><b>暂不做</b></td><td vertical-align="top"><ul><li>远程多人服务、云端中继、Firefox/Safari、多浏览器统一控制。</li><li>系统级代理、请求阻断/修改、验证码或反自动化机制绕过。</li><li>保证抓取画布像素、跨域 iframe 内部内容或所有过期响应体。</li></ul></td></tr></tbody></table>
+<table><colgroup><col/><col/></colgroup><thead><tr><th vertical-align="top"><b>范围</b></th><th vertical-align="top"><b>内容</b></th></tr></thead><tbody><tr><td vertical-align="top"><b>P0 / MVP</b></td><td vertical-align="top"><ul><li>本机直连（免配对）、连接状态、标签页列举与选择。</li><li>当前动态 HTML、页面信息、CSS 选择器查询、DOM 属性读取。</li><li>点击、输入、滚动；抓取 XHR/fetch 等网络请求及响应体。</li><li>DOM 图片与已捕获网络图片的枚举、去重、筛选和批量导出。</li></ul></td></tr><tr><td vertical-align="top"><b>P1</b></td><td vertical-align="top"><ul><li>WebSocket 帧、CSS 背景图、同源 iframe、部分 Shadow DOM 支持。</li><li>元素高亮、元素截图、页面截图、HAR 导出、网络重放。</li><li>受控的主世界 JavaScript 执行，默认关闭并单独授权。</li></ul></td></tr><tr><td vertical-align="top"><b>暂不做</b></td><td vertical-align="top"><ul><li>远程多人服务、云端中继、Firefox/Safari、多浏览器统一控制。</li><li>系统级代理、请求阻断/修改、验证码或反自动化机制绕过。</li><li>保证抓取画布像素、跨域 iframe 内部内容或所有过期响应体。</li></ul></td></tr></tbody></table>
 
 # 用户与核心场景
 
@@ -41,12 +41,12 @@
 1. **AI 客户端 / MCP Host：**发起自然语言任务并调用工具，不直接访问浏览器。
 2. **本地 MCP 服务：**提供 stdio MCP 接口；负责工具参数校验、会话与标签页路由、任务关联、数据分页、敏感信息处理、图片与大型结果落盘。
 3. **本机 WebSocket 桥：**仅绑定 127.0.0.1；扩展主动连接并重连。相比把浏览器能力暴露为局域网服务，该方式部署简单且边界清晰。Native Messaging 可作为后续备选，不与 MVP 同时实现。
-4. **Chrome MV3 扩展：**Service Worker 管理连接、授权与调试会话；Content Script 执行 DOM 查询和动作；Popup 展示配对、授权、抓包与错误状态。
+4. **Chrome MV3 扩展：**Service Worker 管理连接、授权与调试会话；Content Script 执行 DOM 查询和动作；Popup 展示连接、授权、抓包与错误状态。
 5. **Chrome DevTools Protocol：**通过 chrome.debugger 按标签页启用 Network 等域，用于完整网络观测和必要的页面级能力。
 
 ## 关键链路
 
-- **配对：**用户安装扩展并启动本地服务，在扩展 Popup 中完成一次性令牌配对；扩展保存服务地址，服务保存哈希后的令牌。后续自动重连。
+- **直连：**用户安装扩展后自动直连本机服务，免配对、无身份校验（v0.2 决策，仅限本机单用户场景）；断线自动重连，Popup 可手动断开。
 - **DOM：**MCP 工具携带 tabId、selector 与操作参数；服务生成 commandId；扩展在指定页面执行并返回结构化结果；页面导航后旧元素引用失效。
 - **抓包：**用户对目标标签页开启抓包 → 扩展附加 debugger → AI 触发刷新或用户继续操作 → 服务保存请求摘要 → AI 按需读取单个请求体。
 - **图片：**先汇总 DOM 与网络来源，再按 URL/内容哈希去重；可读取的网络正文优先复用，其余通过已授权下载链路获取；导出后返回清单而非图片 Base64。
@@ -63,7 +63,7 @@
 
 ## 连接、授权与标签页
 
-- 扩展显示未配对、未连接、已连接、抓包中、调试冲突、异常断开六种状态，并提供重连与断开入口。
+- 扩展显示未连接、连接中、已连接、抓包中、调试冲突、手动断开六种状态，并提供重连与断开入口。
 - 支持列出当前窗口或所有窗口标签页，返回 tabId、windowId、title、url、active、audible、capturing。
 - AI 未指定 tabId 时使用用户最近明确授权的活动标签页；存在歧义时返回候选，不擅自切换。
 - 按站点申请最小必要权限；调试权限单独说明。标签页关闭、导航到受限页面或权限撤回后，相关工具返回明确错误。
@@ -97,7 +97,7 @@
 
 | **工具名** | **核心输入** | **输出与用途** |
 |-|-|-|
-| browser_status | 无 | 服务、扩展、配对与活动会话状态。 |
+| browser_status | 无 | 服务、扩展连接与活动会话状态。 |
 | browser_list_tabs | windowId? | TabTarget 数组。 |
 | browser_select_tab | tabId | 设置当前授权目标，不等同于切换浏览器焦点。 |
 | page_get_info | tabId? | URL、标题、生命周期与视口。 |
@@ -128,7 +128,7 @@ NetworkRequestSummary 字段以网络抓包章节为准；requestId 只在对应
 
 ## 安全与隐私
 
-- WebSocket 只监听回环地址，首条消息完成高熵令牌认证，并校验扩展 Origin；禁止仅依赖固定端口或无鉴权本机接口。
+- WebSocket 只监听回环地址；按 v0.2 决策取消令牌认证，仅保留协议握手。该取舍仅限本机单用户工具，若未来开放远程或多用户必须恢复鉴权。
 - 默认脱敏 Cookie、Authorization、Set-Cookie、常见 token/password 字段；原始值仅在用户显式开启后本机可见，日志同样脱敏。
 - 读取默认开放，修改 DOM、输入和点击按标签页授权；提交订单、发布内容、删除数据等高风险动作不由通用工具自动推断执行。
 - 不上传遥测与网页内容；导出目录由用户指定。抓包停止、标签页关闭或服务退出时按策略清理内存缓冲与临时文件。
@@ -148,13 +148,13 @@ NetworkRequestSummary 字段以网络抓包章节为准；requestId 只在对应
 | HTML 与 DOM | 动态插入节点后获取的 HTML 包含新节点；能查询节点并读取 textContent、属性和 outerHTML；点击与输入产生预期页面变化。 | 无匹配、多个匹配、导航后旧引用均明确报错。 |
 | 网络请求 | 开启抓包后触发 XHR/fetch，可按 URL 找到请求并读取请求体、状态、响应头与 JSON 响应体。 | 未提前抓包、正文失效、调试冲突不静默成功。 |
 | 图片导出 | 测试页中的 img/srcset 与已捕获网络图片被合并去重；可筛选并导出到指定目录，清单与实际文件一致。 | 跨域、鉴权、Blob/data URL 单项失败不阻塞其他图片。 |
-| 安全与大结果 | 未配对客户端无法调用；敏感请求头默认脱敏；超长 HTML/响应体可分页或落盘。 | 无远程监听、无默认覆盖文件、无 Base64 图片涌入上下文。 |
+| 安全与大结果 | 非本机地址无法连接；敏感请求头默认脱敏；超长 HTML/响应体可分页或落盘。 | 无远程监听、无默认覆盖文件、无 Base64 图片涌入上下文。 |
 
 # 实施分期与待确认项
 
 ## 推荐分期
 
-1. **阶段一：连接与只读闭环。**完成配对、标签页、页面信息、HTML、DOM 查询和读取，先验证 AI 到浏览器的稳定链路。
+1. **阶段一：连接与只读闭环。**完成直连、标签页、页面信息、HTML、DOM 查询和读取，先验证 AI 到浏览器的稳定链路。
 2. **阶段二：动作与抓包。**加入 DOM 动作、CDP 会话、请求列表与正文读取，补齐调试状态与异常处理。
 3. **阶段三：图片与交付体验。**完成图片聚合、筛选、落盘、清单和大结果分页，形成可演示的完整 MVP。
 4. **阶段四：增强能力。**按实际使用反馈加入 WebSocket 帧、HAR、元素截图、同源 iframe 与受控脚本执行。
@@ -173,3 +173,7 @@ NetworkRequestSummary 字段以网络抓包章节为准；requestId 只在对应
 - [Chrome Extensions：chrome.webRequest](https://developer.chrome.com/docs/extensions/reference/api/webRequest)
 - [Chrome DevTools Protocol：Network domain](https://chromedevtools.github.io/devtools-protocol/tot/Network/)
 - [Model Context Protocol：Transports / stdio](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)
+
+## 变更记录
+
+**v0.2（2026-11-27）：**按用户决策取消令牌配对与身份校验，扩展安装后自动直连 ws://127.0.0.1:9427；服务仍仅监听本机回环地址。此取舍仅限本机单用户场景，开放远程或多用户时必须恢复鉴权。

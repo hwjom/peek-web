@@ -1,11 +1,8 @@
-// 桥接测试：模拟扩展走 WS 鉴权 + 命令往返（不依赖 Chrome）
+// 桥接测试：模拟扩展走 WS 握手 + 命令往返（免配对，不依赖 Chrome）
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import WebSocket from 'ws';
 
-const config = JSON.parse(readFileSync(join(homedir(), '.peek-web', 'config.json'), 'utf8'));
+const PORT = process.env.PEEK_PORT || 9427;
 const child = spawn('node', ['packages/mcp-server/dist/index.js'], { stdio: ['pipe', 'pipe', 'pipe'] });
 let buf = '';
 const responses = [];
@@ -25,16 +22,16 @@ send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '
 await wait(700);
 send({ jsonrpc: '2.0', method: 'notifications/initialized' });
 
-// 1) 错误令牌应被拒绝
-const bad = new WebSocket(`ws://127.0.0.1:${config.port}`);
+// 1) 非 hello 首包应被拒绝
+const bad = new WebSocket(`ws://127.0.0.1:${PORT}`);
 const badClose = await new Promise((r) => {
-  bad.on('open', () => bad.send(JSON.stringify({ kind: 'hello', token: 'wrong', protocolVersion: 1, extVersion: 'test' })));
+  bad.on('open', () => bad.send(JSON.stringify({ kind: 'ping' })));
   bad.on('close', (code) => r(code));
 });
-console.log('bad token close code (expect 4003):', badClose);
+console.log('non-hello close code (expect 4003):', badClose);
 
-// 2) 正确令牌 + 命令往返
-const ext = new WebSocket(`ws://127.0.0.1:${config.port}`);
+// 2) 直接握手 + 命令往返
+const ext = new WebSocket(`ws://127.0.0.1:${PORT}`);
 let helloOk = false;
 ext.on('message', (raw) => {
   const m = JSON.parse(String(raw));
@@ -47,7 +44,7 @@ ext.on('message', (raw) => {
   }
 });
 await new Promise((r) => ext.on('open', r));
-ext.send(JSON.stringify({ kind: 'hello', token: config.token, protocolVersion: 1, extVersion: 'test' }));
+ext.send(JSON.stringify({ kind: 'hello', protocolVersion: 1, extVersion: 'test' }));
 await wait(300);
 console.log('hello-ok:', helloOk);
 

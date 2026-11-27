@@ -32,7 +32,7 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // stdout 是 MCP 协议通道，日志一律走 stderr
-  console.error(`[peek] MCP server ready (stdio). 配对令牌见 ${CONFIG_FILE_PATH}`);
+  console.error(`[peek] MCP server ready (stdio). 配置见 ${CONFIG_FILE_PATH}`);
 }
 
 main().catch((e) => {

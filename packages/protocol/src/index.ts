@@ -106,7 +106,6 @@ export interface ImageItem {
 /** 扩展 -> 服务 */
 export interface HelloMsg {
   kind: 'hello';
-  token: string;
   protocolVersion: number;
   extVersion: string;
 }

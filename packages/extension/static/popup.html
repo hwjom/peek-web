@@ -23,14 +23,12 @@
   <h1>Peek Web</h1>
   <div class="status"><span id="dot" class="dot"></span><span id="state">检测中…</span></div>
 
-  <label for="port">服务端口（默认 9427）</label>
+  <label for="port">服务端口（默认 9427，本机直连、免配对）</label>
   <input id="port" type="number" placeholder="9427" />
-  <label for="token">配对令牌（~/.peek-web/config.json）</label>
-  <input id="token" type="password" placeholder="粘贴 token" />
-  <button id="save" class="primary">保存并连接</button>
+  <button id="save" class="primary">保存端口并连接</button>
 
   <button id="authorize">授权当前标签页（允许操作/抓包）</button>
-  <button id="disconnect">断开并清除令牌</button>
+  <button id="disconnect">断开连接（不再自动重连）</button>
 
   <div class="meta" id="meta"></div>
   <div class="hint">读取类工具无需授权；DOM 操作、刷新、抓包需先授权对应标签页。抓包时浏览器会显示调试提示条。</div>

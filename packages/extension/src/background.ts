@@ -31,14 +31,17 @@ function err(code: ToolError['code'], message: string, retryable = false): Conte
 
 // ---------------- WebSocket 连接 ----------------
 
-async function getSettings(): Promise<{ port: number; token: string }> {
-  const s = await chrome.storage.local.get(['port', 'token']);
-  return { port: (s.port as number) || DEFAULT_PORT, token: (s.token as string) || '' };
+async function getSettings(): Promise<{ port: number; enabled: boolean }> {
+  const s = await chrome.storage.local.get(['port', 'enabled']);
+  return {
+    port: (s.port as number) || DEFAULT_PORT,
+    enabled: s.enabled !== false, // 默认开启，免配对直连
+  };
 }
 
 async function connect(): Promise<void> {
-  const { port, token } = await getSettings();
-  if (!token) {
+  const { port, enabled } = await getSettings();
+  if (!enabled) {
     connState = 'disconnected';
     return;
   }
@@ -52,7 +55,7 @@ async function connect(): Promise<void> {
   }
   ws.onopen = () => {
     ws?.send(JSON.stringify({
-      kind: 'hello', token, protocolVersion: PROTOCOL_VERSION, extVersion: EXT_VERSION,
+      kind: 'hello', protocolVersion: PROTOCOL_VERSION, extVersion: EXT_VERSION,
     }));
   };
   ws.onmessage = (e) => {
@@ -110,7 +113,10 @@ chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === 'peek-keepalive' && connState !== 'connected') void connect();
 });
 chrome.runtime.onStartup.addListener(() => void connect());
-chrome.runtime.onInstalled.addListener(() => void connect());
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.storage.local.remove('token'); // 清理旧版配对令牌
+  void connect();
+});
 void connect();
 
 // ---------------- 授权 ----------------
@@ -422,14 +428,14 @@ async function getNetworkBodies(
 // ---------------- Popup 消息 ----------------
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  const m = msg as { type: string; port?: number; token?: string };
+  const m = msg as { type: string; port?: number };
   if (m.type === 'popup-status') {
     void (async () => {
-      const { port, token } = await getSettings();
+      const { port, enabled } = await getSettings();
       sendResponse({
         state: connState,
         port,
-        hasToken: Boolean(token),
+        enabled,
         authorizedTabs: await getAuthorizedTabs(),
         capturingTabs: [...captures.keys()],
       });
@@ -438,7 +444,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (m.type === 'popup-config') {
     void (async () => {
-      await chrome.storage.local.set({ port: m.port || DEFAULT_PORT, token: m.token || '' });
+      await chrome.storage.local.set({ port: m.port || DEFAULT_PORT, enabled: true });
       ws?.close();
       ws = null;
       reconnectDelay = 1000;
@@ -458,7 +464,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
   if (m.type === 'popup-disconnect') {
     void (async () => {
-      await chrome.storage.local.set({ token: '' });
+      await chrome.storage.local.set({ enabled: false });
       ws?.close();
       ws = null;
       sendResponse({ ok: true });

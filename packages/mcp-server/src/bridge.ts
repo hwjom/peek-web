@@ -19,7 +19,7 @@ interface Pending {
 
 export type BridgeEventHandler = (event: string, payload: unknown) => void;
 
-/** 仅监听 127.0.0.1 的 WebSocket 桥；扩展主动连接并用令牌认证。 */
+/** 仅监听 127.0.0.1 的 WebSocket 桥；本机单用户，扩展直连、无身份校验。 */
 export class Bridge {
   private wss: WebSocketServer | null = null;
   private ext: WebSocket | null = null;
@@ -56,8 +56,8 @@ export class Bridge {
 
   private handleConnection(socket: WebSocket): void {
     let authed = false;
-    const authTimer = setTimeout(() => {
-      if (!authed) socket.close(4001, 'auth timeout');
+    const helloTimer = setTimeout(() => {
+      if (!authed) socket.close(4001, 'hello timeout');
     }, 5000);
 
     socket.on('message', (raw) => {
@@ -69,12 +69,13 @@ export class Bridge {
         return;
       }
       if (!authed) {
-        if (msg.kind !== 'hello' || msg.token !== this.config.token) {
-          socket.close(4003, 'bad token');
+        // 本机单用户：无身份校验，仅要求协议握手
+        if (msg.kind !== 'hello') {
+          socket.close(4003, 'expected hello');
           return;
         }
         authed = true;
-        clearTimeout(authTimer);
+        clearTimeout(helloTimer);
         // 单扩展连接：新连接替换旧连接
         if (this.ext && this.ext !== socket) this.ext.close(4000, 'replaced');
         this.ext = socket;
@@ -93,7 +94,7 @@ export class Bridge {
     });
 
     socket.on('close', () => {
-      clearTimeout(authTimer);
+      clearTimeout(helloTimer);
       if (this.ext === socket) {
         this.ext = null;
         console.error('[peek] extension disconnected');
@@ -158,7 +159,7 @@ export class Bridge {
         error: {
           code: 'EXTENSION_DISCONNECTED',
           message:
-            'Chrome 扩展未连接。请确认扩展已加载、已在弹窗中填入配对令牌并连接。',
+            'Chrome 扩展未连接。请确认扩展已加载且未被手动断开（见扩展弹窗）。',
           retryable: true,
         },
       });

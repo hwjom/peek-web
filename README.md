@@ -22,23 +22,13 @@ pnpm install
 pnpm build
 ```
 
-### 1. 启动 MCP 服务并获取配对令牌
-
-服务通常由 AI 客户端按下方配置自动拉起；首次可手动跑一次生成令牌：
-
-```bash
-node packages/mcp-server/dist/index.js
-# 首次运行会生成 ~/.peek-web/config.json（含 token、port、artifactsDir）
-cat ~/.peek-web/config.json
-```
-
-### 2. 加载扩展（需要你手动操作）
+### 1. 加载扩展（需要你手动操作）
 
 1. Chrome 打开 `chrome://extensions`，开启「开发者模式」
 2. 「加载已解压的扩展程序」→ 选择 `packages/extension/dist` 目录
-3. 点击工具栏 Peek Web 图标，粘贴 token → 「保存并连接」，状态变绿即接通
+3. 扩展会自动直连 `ws://127.0.0.1:9427`，**免配对、无身份校验**（服务仅监听本机回环地址）。点工具栏 Peek Web 图标可看连接状态、改端口或手动断开。
 
-### 3. 配置 AI 客户端（MCP）
+### 2. 配置 AI 客户端（MCP）
 
 ```json
 {
@@ -51,9 +41,9 @@ cat ~/.peek-web/config.json
 }
 ```
 
-注意：一个服务实例只对应一个端口。若客户端拉起了服务，就不要再手动跑第二个实例（端口冲突）。
+注意：一个服务实例只对应一个端口。客户端拉起服务后，不要再手动跑第二个实例（端口冲突）。`~/.peek-web/config.json` 只存端口与产物目录。
 
-### 4. 授权与使用
+### 3. 授权与使用
 
 - 读取类（HTML、DOM 查询/读取、图片枚举）无需授权
 - 修改类（`dom_action`、`page_reload`、`network_start`）需先在扩展弹窗中打开目标标签页并点「授权当前标签页」
