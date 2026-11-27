@@ -1,0 +1,469 @@
+import { PROTOCOL_VERSION, DEFAULT_PORT } from '@peek/protocol';
+import type {
+  BridgeMessage,
+  CommandMsg,
+  ContentResponse,
+  ExtensionCommand,
+  NetworkRequestSummary,
+  TabTarget,
+  ToolError,
+} from '@peek/protocol';
+
+const EXT_VERSION = '0.1.0';
+const PING_INTERVAL_MS = 20_000;
+
+type ConnState = 'disconnected' | 'connecting' | 'connected';
+
+let ws: WebSocket | null = null;
+let connState: ConnState = 'disconnected';
+let reconnectDelay = 1000;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let pingTimer: ReturnType<typeof setInterval> | null = null;
+
+/** tabId -> captureId（活动调试会话） */
+const captures = new Map<number, string>();
+/** captureId -> requestId -> 本地摘要（用于计算 duration 等） */
+const localSummaries = new Map<string, Map<string, NetworkRequestSummary>>();
+
+function err(code: ToolError['code'], message: string, retryable = false): ContentResponse {
+  return { ok: false, error: { code, message, retryable } };
+}
+
+// ---------------- WebSocket 连接 ----------------
+
+async function getSettings(): Promise<{ port: number; token: string }> {
+  const s = await chrome.storage.local.get(['port', 'token']);
+  return { port: (s.port as number) || DEFAULT_PORT, token: (s.token as string) || '' };
+}
+
+async function connect(): Promise<void> {
+  const { port, token } = await getSettings();
+  if (!token) {
+    connState = 'disconnected';
+    return;
+  }
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  connState = 'connecting';
+  try {
+    ws = new WebSocket(`ws://127.0.0.1:${port}`);
+  } catch {
+    scheduleReconnect();
+    return;
+  }
+  ws.onopen = () => {
+    ws?.send(JSON.stringify({
+      kind: 'hello', token, protocolVersion: PROTOCOL_VERSION, extVersion: EXT_VERSION,
+    }));
+  };
+  ws.onmessage = (e) => {
+    let msg: BridgeMessage;
+    try { msg = JSON.parse(String(e.data)) as BridgeMessage; } catch { return; }
+    if (msg.kind === 'hello-ok') {
+      connState = 'connected';
+      reconnectDelay = 1000;
+      startPing();
+      return;
+    }
+    if (msg.kind === 'command') {
+      void handleCommand(msg);
+      return;
+    }
+    // pong / 其他忽略
+  };
+  ws.onclose = () => {
+    connState = 'disconnected';
+    stopPing();
+    ws = null;
+    scheduleReconnect();
+  };
+  ws.onerror = () => ws?.close();
+}
+
+function scheduleReconnect(): void {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void connect();
+  }, reconnectDelay);
+  reconnectDelay = Math.min(reconnectDelay * 2, 10_000);
+}
+
+function startPing(): void {
+  stopPing();
+  pingTimer = setInterval(() => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ kind: 'ping' }));
+  }, PING_INTERVAL_MS);
+}
+function stopPing(): void {
+  if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
+}
+
+function sendEvent(event: string, payload: unknown): void {
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ kind: 'event', event, payload }));
+  }
+}
+
+// MV3 Service Worker 可能被回收；alarm 兜底保证重连
+chrome.alarms.create('peek-keepalive', { periodInMinutes: 0.5 });
+chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === 'peek-keepalive' && connState !== 'connected') void connect();
+});
+chrome.runtime.onStartup.addListener(() => void connect());
+chrome.runtime.onInstalled.addListener(() => void connect());
+void connect();
+
+// ---------------- 授权 ----------------
+
+async function getAuthorizedTabs(): Promise<number[]> {
+  const s = await chrome.storage.session.get('authorizedTabs');
+  return (s.authorizedTabs as number[]) ?? [];
+}
+async function authorizeTab(tabId: number): Promise<void> {
+  const tabs = await getAuthorizedTabs();
+  if (!tabs.includes(tabId)) tabs.push(tabId);
+  await chrome.storage.session.set({ authorizedTabs: tabs });
+}
+async function requireAuthorized(tabId: number): Promise<ToolError | null> {
+  const tabs = await getAuthorizedTabs();
+  if (tabs.includes(tabId)) return null;
+  return {
+    code: 'PERMISSION_DENIED',
+    message: `标签页 ${tabId} 未授权。请在扩展弹窗中打开该标签页并点击“授权当前标签页”。`,
+  };
+}
+
+// ---------------- 内容脚本 ----------------
+
+async function sendToContent(tabId: number, req: Record<string, unknown>): Promise<ContentResponse> {
+  try {
+    return (await chrome.tabs.sendMessage(tabId, req)) as ContentResponse;
+  } catch {
+    return err('INTERNAL_ERROR', '内容脚本无响应', true);
+  }
+}
+
+async function ensureContent(tabId: number): Promise<ToolError | null> {
+  const ping = await sendToContent(tabId, { type: 'ping' });
+  if (ping.ok) return null;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  } catch (e) {
+    return {
+      code: 'RESTRICTED_PAGE',
+      message: `无法在该页面注入脚本（chrome:// 等受限页面或无权限）：${e instanceof Error ? e.message : String(e)}`,
+    };
+  }
+  const again = await sendToContent(tabId, { type: 'ping' });
+  return again.ok ? null : { code: 'INTERNAL_ERROR', message: '内容脚本注入后仍无响应', retryable: true };
+}
+
+async function contentCommand(tabId: number, req: Record<string, unknown>): Promise<ContentResponse> {
+  const injected = await ensureContent(tabId);
+  if (injected) return { ok: false, error: injected };
+  return sendToContent(tabId, req);
+}
+
+// ---------------- 命令分发 ----------------
+
+async function handleCommand(msg: CommandMsg): Promise<void> {
+  let result: ContentResponse;
+  try {
+    result = await dispatch(msg.command, msg.params);
+  } catch (e) {
+    result = err('INTERNAL_ERROR', e instanceof Error ? e.message : String(e));
+  }
+  if (ws?.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ kind: 'result', id: msg.id, ...result }));
+  }
+}
+
+async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): Promise<ContentResponse> {
+  const tabId = p.tabId as number | undefined;
+  switch (command) {
+    case 'list_tabs': {
+      const query = p.windowId !== undefined ? { windowId: p.windowId as number } : {};
+      const tabs = await chrome.tabs.query(query);
+      const authorized = await getAuthorizedTabs();
+      const data: TabTarget[] = tabs
+        .filter((t) => t.id !== undefined)
+        .map((t) => ({
+          tabId: t.id!,
+          windowId: t.windowId,
+          title: t.title ?? '',
+          url: t.url ?? '',
+          active: t.active,
+          authorized: authorized.includes(t.id!),
+          capturing: captures.has(t.id!),
+        }));
+      return { ok: true, data };
+    }
+    case 'authorize_tab': {
+      await authorizeTab(tabId!);
+      return { ok: true, data: { tabId, authorized: true } };
+    }
+    case 'page_info':
+      return contentCommand(tabId!, { type: 'page_info' });
+    case 'page_html':
+      return contentCommand(tabId!, { type: 'page_html' });
+    case 'dom_query':
+      return contentCommand(tabId!, { type: 'dom_query', ...p });
+    case 'dom_read':
+      return contentCommand(tabId!, { type: 'dom_read', ...p });
+    case 'dom_action': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return contentCommand(tabId!, { type: 'dom_action', ...p });
+    }
+    case 'page_reload': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return reloadTab(tabId!, (p.timeoutMs as number) ?? 20_000);
+    }
+    case 'network_start': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return startCapture(tabId!, p.captureId as string, Boolean(p.reload));
+    }
+    case 'network_get':
+      return getNetworkBodies(
+        tabId!, p.requestId as string,
+        p.includeRequestBody !== false, p.includeResponseBody !== false,
+      );
+    case 'network_stop':
+      return stopCapture(tabId!, 'user-stop');
+    case 'image_dom_list':
+      return contentCommand(tabId!, { type: 'image_dom_list' });
+    case 'fetch_blob':
+      return contentCommand(tabId!, { type: 'fetch_blob', url: p.url });
+    default:
+      return err('INVALID_ARGUMENT', `未知命令: ${command}`);
+  }
+}
+
+// ---------------- 页面刷新 ----------------
+
+function reloadTab(tabId: number, timeoutMs: number): Promise<ContentResponse> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: ContentResponse) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve(r);
+    };
+    const listener = (updatedId: number, info: chrome.tabs.TabChangeInfo) => {
+      if (updatedId === tabId && info.status === 'complete') {
+        finish({ ok: true, data: { tabId, reloaded: true } });
+      }
+    };
+    const timer = setTimeout(
+      () => finish(err('TIMEOUT', `页面在 ${timeoutMs}ms 内未完成加载`, true)),
+      timeoutMs,
+    );
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.reload(tabId).catch((e) => finish(err('TAB_NOT_FOUND', String(e))));
+  });
+}
+
+// ---------------- CDP 抓包 ----------------
+
+async function startCapture(tabId: number, captureId: string, reload: boolean): Promise<ContentResponse> {
+  if (captures.has(tabId)) {
+    return { ok: true, data: { captureId: captures.get(tabId), alreadyActive: true } };
+  }
+  try {
+    await chrome.debugger.attach({ tabId }, '1.3');
+  } catch (e) {
+    return err('DEBUGGER_CONFLICT', `无法附加调试器（可能已被 DevTools 或其他扩展占用）：${e instanceof Error ? e.message : String(e)}`);
+  }
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Network.enable');
+  } catch (e) {
+    await chrome.debugger.detach({ tabId }).catch(() => undefined);
+    return err('INTERNAL_ERROR', `Network.enable 失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+  captures.set(tabId, captureId);
+  localSummaries.set(captureId, new Map());
+  if (reload) chrome.tabs.reload(tabId).catch(() => undefined);
+  return { ok: true, data: { captureId, tabId } };
+}
+
+async function stopCapture(tabId: number, reason: string): Promise<ContentResponse> {
+  const captureId = captures.get(tabId);
+  captures.delete(tabId);
+  if (captureId) localSummaries.delete(captureId);
+  try {
+    await chrome.debugger.detach({ tabId });
+  } catch { /* 已经断开 */ }
+  if (captureId) sendEvent('capture-stopped', { captureId, tabId, reason });
+  return { ok: true, data: { captureId: captureId ?? null, stopped: true } };
+}
+
+chrome.debugger.onDetach.addListener((source, reason) => {
+  const tabId = source.tabId;
+  if (tabId === undefined || !captures.has(tabId)) return;
+  const captureId = captures.get(tabId)!;
+  captures.delete(tabId);
+  localSummaries.delete(captureId);
+  sendEvent('capture-stopped', { captureId, tabId, reason: `detached:${reason}` });
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (captures.has(tabId)) {
+    const captureId = captures.get(tabId)!;
+    captures.delete(tabId);
+    localSummaries.delete(captureId);
+    sendEvent('capture-stopped', { captureId, tabId, reason: 'tab-closed' });
+  }
+  void getAuthorizedTabs().then(async (tabs) => {
+    if (tabs.includes(tabId)) {
+      await chrome.storage.session.set({ authorizedTabs: tabs.filter((t) => t !== tabId) });
+    }
+  });
+});
+
+chrome.debugger.onEvent.addListener((source, method, params) => {
+  const tabId = source.tabId;
+  if (tabId === undefined) return;
+  const captureId = captures.get(tabId);
+  if (!captureId) return;
+  const summaries = localSummaries.get(captureId)!;
+  const p = (params ?? {}) as Record<string, any>;
+  const requestId = p.requestId as string | undefined;
+  if (!requestId) return;
+
+  let s = summaries.get(requestId);
+  if (method === 'Network.requestWillBeSent') {
+    s = {
+      requestId,
+      captureId,
+      url: p.request?.url ?? '',
+      method: p.request?.method ?? 'GET',
+      resourceType: p.type ?? 'Other',
+      status: null,
+      mimeType: null,
+      startTime: (p.wallTime ?? p.timestamp ?? 0) * 1000,
+      duration: null,
+      requestSize: null,
+      responseSize: null,
+      hasRequestBody: Boolean(p.request?.postData) || Boolean(p.request?.hasPostData),
+      hasResponseBody: false,
+      fromCache: false,
+      error: null,
+      requestHeaders: p.request?.headers ?? {},
+    };
+    (s as any)._ts = p.timestamp;
+    summaries.set(requestId, s);
+    sendEvent('network-request', stripInternal(s));
+    return;
+  }
+  if (!s) return;
+  if (method === 'Network.responseReceived') {
+    s.status = p.response?.status ?? null;
+    s.mimeType = p.response?.mimeType ?? null;
+    s.resourceType = p.type ?? s.resourceType;
+    s.responseHeaders = p.response?.headers ?? {};
+    s.fromCache = Boolean(p.response?.fromDiskCache || p.response?.fromPrefetchCache || p.response?.fromServiceWorker);
+    s.url = p.response?.url ?? s.url;
+    sendEvent('network-request', stripInternal(s));
+    return;
+  }
+  if (method === 'Network.loadingFinished') {
+    s.duration = p.timestamp != null ? Math.round((p.timestamp - (s as any)._ts) * 1000) : null;
+    s.responseSize = p.encodedDataLength ?? null;
+    s.hasResponseBody = (p.encodedDataLength ?? 0) > 0;
+    sendEvent('network-request', stripInternal(s));
+    return;
+  }
+  if (method === 'Network.loadingFailed') {
+    s.error = p.errorText ?? 'failed';
+    s.duration = p.timestamp != null ? Math.round((p.timestamp - (s as any)._ts) * 1000) : null;
+    sendEvent('network-request', stripInternal(s));
+  }
+});
+
+function stripInternal(s: NetworkRequestSummary): NetworkRequestSummary {
+  const { ...rest } = s as any;
+  delete rest._ts;
+  return rest;
+}
+
+async function getNetworkBodies(
+  tabId: number, requestId: string, includeRequestBody: boolean, includeResponseBody: boolean,
+): Promise<ContentResponse> {
+  if (!captures.has(tabId)) {
+    return err('NOT_CAPTURED', '该标签页没有活动调试会话，正文可能已不可获取');
+  }
+  const out: Record<string, unknown> = {};
+  if (includeRequestBody) {
+    try {
+      const r = await chrome.debugger.sendCommand({ tabId }, 'Network.getRequestPostData', { requestId }) as { postData: string };
+      out.postData = r.postData;
+    } catch (e) {
+      out.postData = null;
+      out.postDataError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  if (includeResponseBody) {
+    try {
+      const r = await chrome.debugger.sendCommand({ tabId }, 'Network.getResponseBody', { requestId }) as { body: string; base64Encoded: boolean };
+      out.body = r.body;
+      out.base64Encoded = r.base64Encoded;
+    } catch (e) {
+      out.body = null;
+      out.bodyError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  return { ok: true, data: out };
+}
+
+// ---------------- Popup 消息 ----------------
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  const m = msg as { type: string; port?: number; token?: string };
+  if (m.type === 'popup-status') {
+    void (async () => {
+      const { port, token } = await getSettings();
+      sendResponse({
+        state: connState,
+        port,
+        hasToken: Boolean(token),
+        authorizedTabs: await getAuthorizedTabs(),
+        capturingTabs: [...captures.keys()],
+      });
+    })();
+    return true;
+  }
+  if (m.type === 'popup-config') {
+    void (async () => {
+      await chrome.storage.local.set({ port: m.port || DEFAULT_PORT, token: m.token || '' });
+      ws?.close();
+      ws = null;
+      reconnectDelay = 1000;
+      await connect();
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+  if (m.type === 'popup-authorize') {
+    void (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined) { sendResponse({ ok: false }); return; }
+      await authorizeTab(tab.id);
+      sendResponse({ ok: true, tabId: tab.id });
+    })();
+    return true;
+  }
+  if (m.type === 'popup-disconnect') {
+    void (async () => {
+      await chrome.storage.local.set({ token: '' });
+      ws?.close();
+      ws = null;
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+  return false;
+});

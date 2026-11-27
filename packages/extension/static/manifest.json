@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Peek Web",
+  "version": "0.1.0",
+  "description": "AI 网页控制与数据采集：配合本地 Peek MCP 服务读取页面、操作 DOM、抓包与导出图片",
+  "permissions": ["tabs", "scripting", "storage", "debugger", "alarms"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Peek Web"
+  }
+}

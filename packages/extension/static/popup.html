@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>Peek Web</title>
+  <style>
+    body { width: 300px; margin: 0; padding: 14px; font: 13px/1.5 -apple-system, "PingFang SC", sans-serif; color: #222; }
+    h1 { font-size: 15px; margin: 0 0 10px; }
+    .status { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: #bbb; }
+    .dot.connected { background: #2da44e; }
+    .dot.connecting { background: #d4a72c; }
+    label { display: block; margin: 8px 0 2px; color: #555; }
+    input { width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 12px; }
+    button { width: 100%; margin-top: 8px; padding: 7px 0; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; font-size: 13px; }
+    button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+    button:hover { filter: brightness(0.96); }
+    .meta { margin-top: 10px; color: #666; font-size: 12px; }
+    .hint { margin-top: 10px; color: #888; font-size: 11px; }
+  </style>
+</head>
+<body>
+  <h1>Peek Web</h1>
+  <div class="status"><span id="dot" class="dot"></span><span id="state">检测中…</span></div>
+
+  <label for="port">服务端口（默认 9427）</label>
+  <input id="port" type="number" placeholder="9427" />
+  <label for="token">配对令牌（~/.peek-web/config.json）</label>
+  <input id="token" type="password" placeholder="粘贴 token" />
+  <button id="save" class="primary">保存并连接</button>
+
+  <button id="authorize">授权当前标签页（允许操作/抓包）</button>
+  <button id="disconnect">断开并清除令牌</button>
+
+  <div class="meta" id="meta"></div>
+  <div class="hint">读取类工具无需授权；DOM 操作、刷新、抓包需先授权对应标签页。抓包时浏览器会显示调试提示条。</div>
+  <script src="popup.js"></script>
+</body>
+</html>

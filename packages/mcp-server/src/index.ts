@@ -1,0 +1,41 @@
+#!/usr/bin/env node
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import type { NetworkRequestSummary } from '@peek/protocol';
+import { loadOrCreateConfig, CONFIG_FILE_PATH } from './config.js';
+import { Bridge } from './bridge.js';
+import { CaptureStore } from './store.js';
+import { registerTools } from './tools.js';
+
+async function main(): Promise<void> {
+  const config = loadOrCreateConfig();
+  const store = new CaptureStore();
+  const bridge = new Bridge(config);
+
+  bridge.onEvent((event, payload) => {
+    if (event === 'network-request') {
+      store.upsertRequest(payload as NetworkRequestSummary);
+      return;
+    }
+    if (event === 'capture-stopped') {
+      const p = payload as { captureId?: string; tabId?: number; reason?: string };
+      if (p.captureId) store.markStopped(p.captureId, p.reason ?? 'extension');
+      else if (p.tabId !== undefined) store.markStoppedByTab(p.tabId, p.reason ?? 'extension');
+    }
+  });
+
+  await bridge.start();
+
+  const server = new McpServer({ name: 'peek-web', version: '0.1.0' });
+  registerTools(server, bridge, store, config);
+
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  // stdout 是 MCP 协议通道，日志一律走 stderr
+  console.error(`[peek] MCP server ready (stdio). 配对令牌见 ${CONFIG_FILE_PATH}`);
+}
+
+main().catch((e) => {
+  console.error('[peek] fatal:', e);
+  process.exit(1);
+});

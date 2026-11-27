@@ -1,0 +1,18 @@
+{
+  "name": "peek-web",
+  "private": true,
+  "version": "0.1.0",
+  "description": "PageBridge / Peek Web: Chrome MV3 extension + local MCP server for AI-driven page reading, DOM actions, network capture and image export",
+  "scripts": {
+    "build": "pnpm -r build",
+    "dev:server": "pnpm --filter @peek/mcp-server dev",
+    "dev:ext": "pnpm --filter @peek/extension dev",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild"]
+  }
+}

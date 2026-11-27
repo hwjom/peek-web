@@ -1,0 +1,534 @@
+import { z } from 'zod';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type {
+  ErrorCode,
+  ImageItem,
+  ToolResult,
+} from '@peek/protocol';
+import { maskHeaders } from '@peek/protocol';
+import type { Bridge } from './bridge.js';
+import type { CaptureStore, NetworkFilters } from './store.js';
+import { exportImages, saveArtifact } from './files.js';
+import type { PeekConfig } from './config.js';
+
+const DEFAULT_HTML_CHARS = 50_000;
+const DEFAULT_BODY_CHARS = 30_000;
+
+function ok<T>(data: T, extra: Omit<Partial<ToolResult>, 'ok' | 'data'> = {}): ToolResult<T> {
+  return { ok: true, data, ...extra };
+}
+function fail(code: ErrorCode, message: string): ToolResult {
+  return { ok: false, error: { code, message } };
+}
+function toMcp(result: ToolResult) {
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(result) }],
+    isError: !result.ok,
+  };
+}
+
+export function registerTools(
+  server: McpServer,
+  bridge: Bridge,
+  store: CaptureStore,
+  config: PeekConfig,
+): void {
+  const imageCache = new Map<number, ImageItem[]>();
+
+  function resolveTab(tabId?: number): number | null {
+    return tabId ?? store.selectedTabId;
+  }
+  function requireTab(tabId?: number): { tabId: number } | { err: ToolResult } {
+    const t = resolveTab(tabId);
+    if (t === null) {
+      return {
+        err: fail(
+          'TAB_NOT_SELECTED',
+          '未指定 tabId 且没有已选择标签页。先调用 browser_list_tabs，再 browser_select_tab。',
+        ),
+      };
+    }
+    return { tabId: t };
+  }
+
+  // ---------- 连接与标签页 ----------
+  server.registerTool(
+    'browser_status',
+    {
+      description: '查询 MCP 服务、WebSocket 桥与 Chrome 扩展的连接状态',
+      inputSchema: {},
+    },
+    async () => toMcp(ok({ ...bridge.status(), selectedTabId: store.selectedTabId })),
+  );
+
+  server.registerTool(
+    'browser_list_tabs',
+    {
+      description: '列出浏览器标签页（tabId、标题、URL、是否已授权/抓包中）',
+      inputSchema: { windowId: z.number().optional().describe('只列指定窗口') },
+    },
+    async ({ windowId }) => {
+      const r = await bridge.sendCommand('list_tabs', { windowId });
+      return toMcp(r);
+    },
+  );
+
+  server.registerTool(
+    'browser_select_tab',
+    {
+      description:
+        '设置后续工具的默认目标标签页（不切换浏览器焦点）。修改类操作仍需用户在扩展弹窗中授权该标签页。',
+      inputSchema: { tabId: z.number().describe('目标标签页 ID') },
+    },
+    async ({ tabId }) => {
+      const r = await bridge.sendCommand('list_tabs', {});
+      if (!r.ok) return toMcp(r);
+      const tabs = r.data as Array<{ tabId: number }>;
+      if (!tabs.some((t) => t.tabId === tabId)) {
+        return toMcp(fail('TAB_NOT_FOUND', `标签页 ${tabId} 不存在`));
+      }
+      store.selectedTabId = tabId;
+      return toMcp(ok({ selectedTabId: tabId }));
+    },
+  );
+
+  // ---------- 页面与 DOM ----------
+  server.registerTool(
+    'page_get_info',
+    {
+      description: '获取页面标题、URL、readyState、视口尺寸',
+      inputSchema: { tabId: z.number().optional() },
+    },
+    async ({ tabId }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(await bridge.sendCommand('page_info', { tabId: t.tabId }));
+    },
+  );
+
+  server.registerTool(
+    'page_get_html',
+    {
+      description:
+        '获取当前动态 DOM 序列化 HTML（非服务器原始源码）。超长自动截断，可用 offset 续读或 saveToFile 落盘。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        offset: z.number().optional().describe('起始字符偏移，默认 0'),
+        maxChars: z.number().optional().describe(`单次返回上限，默认 ${DEFAULT_HTML_CHARS}`),
+        saveToFile: z.boolean().optional().describe('完整 HTML 保存为本机文件并返回路径'),
+      },
+    },
+    async ({ tabId, offset = 0, maxChars = DEFAULT_HTML_CHARS, saveToFile }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('page_html', { tabId: t.tabId });
+      if (!r.ok) return toMcp(r);
+      const d = r.data as { html: string; url: string; title: string };
+      if (saveToFile) {
+        const artifact = saveArtifact(
+          config.artifactsDir,
+          `page-${t.tabId}-${Date.now()}.html`,
+          d.html,
+          'text/html',
+        );
+        return toMcp(
+          ok({ url: d.url, title: d.title, totalChars: d.html.length }, { artifacts: [artifact] }),
+        );
+      }
+      const slice = d.html.slice(offset, offset + maxChars);
+      const truncated = offset + maxChars < d.html.length;
+      return toMcp(
+        ok(
+          { url: d.url, title: d.title, html: slice, offset, totalChars: d.html.length },
+          { truncated, nextCursor: truncated ? String(offset + maxChars) : null },
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'dom_query',
+    {
+      description:
+        'CSS 选择器查询元素，返回 elementId 引用（页面导航后失效，需重查）。默认返回首个匹配。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        selector: z.string().describe('CSS 选择器'),
+        all: z.boolean().optional().describe('返回全部匹配，默认 false'),
+        limit: z.number().optional().describe('all=true 时单次上限，默认 20'),
+        offset: z.number().optional(),
+        includeRect: z.boolean().optional().describe('附带元素位置尺寸'),
+      },
+    },
+    async ({ tabId, selector, all = false, limit = 20, offset = 0, includeRect }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(
+        await bridge.sendCommand('dom_query', {
+          tabId: t.tabId, selector, all, limit, offset, includeRect,
+        }),
+      );
+    },
+  );
+
+  server.registerTool(
+    'dom_read',
+    {
+      description:
+        '读取元素属性。properties 支持 textContent / innerText / value / outerHTML / attributes / computedStyle（配合 styles 指定样式名）。elementId 与 selector 二选一。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        elementId: z.string().optional(),
+        selector: z.string().optional(),
+        properties: z.array(z.string()).default(['textContent']),
+        styles: z.array(z.string()).optional().describe('computedStyle 需要读取的 CSS 属性名'),
+        maxChars: z.number().optional().describe('单属性字符串上限，默认 20000'),
+      },
+    },
+    async ({ tabId, elementId, selector, properties, styles, maxChars = 20_000 }) => {
+      if (!elementId && !selector) {
+        return toMcp(fail('INVALID_ARGUMENT', 'elementId 与 selector 至少提供一个'));
+      }
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(
+        await bridge.sendCommand('dom_read', {
+          tabId: t.tabId, elementId, selector, properties, styles, maxChars,
+        }),
+      );
+    },
+  );
+
+  server.registerTool(
+    'dom_action',
+    {
+      description:
+        '对元素执行 click / input / scroll。需用户在扩展弹窗中授权该标签页，否则返回 PERMISSION_DENIED。input 支持 clear 与追加。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        elementId: z.string(),
+        action: z.enum(['click', 'input', 'scroll']),
+        value: z.string().optional().describe('input 时的文本'),
+        clear: z.boolean().optional().describe('input 前清空，默认 true'),
+      },
+    },
+    async ({ tabId, elementId, action, value, clear = true }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(
+        await bridge.sendCommand('dom_action', {
+          tabId: t.tabId, elementId, action, value, clear,
+        }),
+      );
+    },
+  );
+
+  server.registerTool(
+    'page_reload',
+    {
+      description: '刷新页面并等待加载完成。会使旧 elementId 全部失效。需标签页授权。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        timeoutMs: z.number().optional().describe('等待加载上限，默认 20000'),
+      },
+    },
+    async ({ tabId, timeoutMs = 20_000 }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(
+        await bridge.sendCommand('page_reload', { tabId: t.tabId, timeoutMs }, timeoutMs + 5000),
+      );
+    },
+  );
+
+  // ---------- 网络抓包 ----------
+  const filterShape = {
+    urlContains: z.string().optional(),
+    method: z.string().optional(),
+    resourceType: z.string().optional().describe('如 XHR / Fetch / Document / Image'),
+    statusMin: z.number().optional(),
+    statusMax: z.number().optional(),
+  };
+
+  server.registerTool(
+    'network_start',
+    {
+      description:
+        '对标签页开启 CDP 抓包（会显示浏览器调试提示条）。需标签页授权。只观测不修改请求；必须从请求发生前开启。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        reload: z.boolean().optional().describe('开启后立即刷新页面以捕获首屏请求'),
+      },
+    },
+    async ({ tabId, reload = false }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const existing = store.findActiveByTab(t.tabId);
+      if (existing) {
+        return toMcp(ok({ captureId: existing.captureId, alreadyActive: true }));
+      }
+      const captureId = `cap_${t.tabId}_${Date.now()}`;
+      const r = await bridge.sendCommand('network_start', {
+        tabId: t.tabId, captureId, reload,
+      });
+      if (!r.ok) return toMcp(r);
+      store.create(captureId, t.tabId);
+      return toMcp(ok({ captureId, tabId: t.tabId, reload }));
+    },
+  );
+
+  server.registerTool(
+    'network_list',
+    {
+      description: '分页列出已捕获请求摘要（不含正文）。正文用 network_get 按需读取。',
+      inputSchema: {
+        captureId: z.string(),
+        ...filterShape,
+        limit: z.number().optional().describe('默认 50'),
+        cursor: z.string().optional().describe('上一页返回的 nextCursor'),
+      },
+    },
+    async ({ captureId, limit = 50, cursor, ...filters }) => {
+      const cap = store.get(captureId);
+      if (!cap) return toMcp(fail('CAPTURE_NOT_FOUND', `抓包会话 ${captureId} 不存在`));
+      const all = store.list(captureId, filters as NetworkFilters);
+      const start = cursor ? Number(cursor) : 0;
+      const page = all.slice(start, start + limit).map((r) => ({
+        ...r,
+        requestHeaders: maskHeaders(r.requestHeaders, false),
+        responseHeaders: maskHeaders(r.responseHeaders, false),
+      }));
+      const next = start + limit < all.length ? String(start + limit) : null;
+      return toMcp(
+        ok(
+          { captureId, active: cap.active, total: all.length, requests: page },
+          { nextCursor: next },
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'network_get',
+    {
+      description:
+        '读取单个请求详情：请求头、postData、响应头、响应体。敏感头默认脱敏（includeSensitive 需用户明确同意）。正文不可得时返回 BODY_UNAVAILABLE 等明确原因。',
+      inputSchema: {
+        captureId: z.string(),
+        requestId: z.string(),
+        includeRequestBody: z.boolean().optional().default(true),
+        includeResponseBody: z.boolean().optional().default(true),
+        includeSensitive: z.boolean().optional().default(false),
+        maxChars: z.number().optional().describe(`文本正文单次上限，默认 ${DEFAULT_BODY_CHARS}`),
+        saveToFile: z.boolean().optional().describe('完整正文落盘并返回文件路径'),
+      },
+    },
+    async ({
+      captureId, requestId, includeRequestBody, includeResponseBody,
+      includeSensitive, maxChars = DEFAULT_BODY_CHARS, saveToFile,
+    }) => {
+      const cap = store.get(captureId);
+      if (!cap) return toMcp(fail('CAPTURE_NOT_FOUND', `抓包会话 ${captureId} 不存在`));
+      const summary = cap.requests.get(requestId);
+      if (!summary) {
+        return toMcp(fail('REQUEST_EVICTED', '请求不存在或已被滚动缓冲淘汰'));
+      }
+      const r = await bridge.sendCommand('network_get', {
+        tabId: cap.tabId, captureId, requestId, includeRequestBody, includeResponseBody,
+      });
+      if (!r.ok) return toMcp(r);
+      const d = r.data as {
+        postData?: string | null;
+        postDataError?: string | null;
+        body?: string | null;
+        base64Encoded?: boolean;
+        bodyError?: string | null;
+      };
+      const warnings: string[] = [];
+      const artifacts: ToolResult['artifacts'] = [];
+      let requestBody: unknown = d.postData ?? null;
+      if (d.postDataError) warnings.push(`请求体不可得: ${d.postDataError}`);
+      let responseBody: string | null = null;
+      let bodyTruncated = false;
+      if (d.body != null) {
+        if (d.base64Encoded) {
+          const buf = Buffer.from(d.body, 'base64');
+          const artifact = saveArtifact(
+            config.artifactsDir,
+            `body-${requestId.replace(/[^\w.-]/g, '_')}-${Date.now()}.bin`,
+            buf,
+            summary.mimeType ?? 'application/octet-stream',
+          );
+          artifacts.push(artifact);
+          warnings.push('二进制正文已落盘，见 artifacts');
+        } else if (saveToFile) {
+          const artifact = saveArtifact(
+            config.artifactsDir,
+            `body-${requestId.replace(/[^\w.-]/g, '_')}-${Date.now()}.txt`,
+            d.body,
+            summary.mimeType ?? 'text/plain',
+          );
+          artifacts.push(artifact);
+        } else {
+          responseBody = d.body.slice(0, maxChars);
+          bodyTruncated = d.body.length > maxChars;
+          if (bodyTruncated) warnings.push('正文已截断，可用 saveToFile 获取完整内容');
+        }
+      } else if (d.bodyError) {
+        warnings.push(`响应体不可得: ${d.bodyError}`);
+      }
+      // JSON 正文尝试结构化
+      if (typeof requestBody === 'string' && summary.requestHeaders) {
+        try { requestBody = JSON.parse(requestBody); } catch { /* 保留原文 */ }
+      }
+      let responseJson: unknown;
+      if (responseBody && (summary.mimeType ?? '').includes('json')) {
+        try { responseJson = JSON.parse(responseBody); } catch { /* 截断或非法 JSON */ }
+      }
+      return toMcp(
+        ok(
+          {
+            summary: {
+              ...summary,
+              requestHeaders: maskHeaders(summary.requestHeaders, includeSensitive),
+              responseHeaders: maskHeaders(summary.responseHeaders, includeSensitive),
+            },
+            requestBody,
+            responseBody: responseJson ?? responseBody,
+            responseBodyTruncated: bodyTruncated,
+          },
+          { warnings, artifacts, truncated: bodyTruncated },
+        ),
+      );
+    },
+  );
+
+  server.registerTool(
+    'network_stop',
+    {
+      description: '停止抓包并断开调试会话，已捕获摘要保留可查。',
+      inputSchema: { captureId: z.string() },
+    },
+    async ({ captureId }) => {
+      const cap = store.get(captureId);
+      if (!cap) return toMcp(fail('CAPTURE_NOT_FOUND', `抓包会话 ${captureId} 不存在`));
+      const r = await bridge.sendCommand('network_stop', { tabId: cap.tabId, captureId });
+      store.markStopped(captureId, 'user-stop');
+      if (!r.ok) {
+        return toMcp(ok({ captureId, stopped: true, keptRequests: cap.requests.size }, {
+          warnings: [r.error?.message ?? '扩展侧停止异常，会话已标记停止'],
+        }));
+      }
+      return toMcp(ok({ captureId, stopped: true, keptRequests: cap.requests.size }));
+    },
+  );
+
+  // ---------- 图片 ----------
+  server.registerTool(
+    'image_list',
+    {
+      description:
+        '枚举页面图片：DOM（img/srcset/source）+ 可选网络抓包来源，按 URL 去重。只返回元数据。覆盖率限制见 PRD（跨域 iframe / Canvas 不保证）。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        captureId: z.string().optional().describe('合并该抓包会话中的网络图片'),
+        minWidth: z.number().optional().describe('按自然宽度过滤（未知尺寸的保留）'),
+        minHeight: z.number().optional(),
+        urlContains: z.string().optional(),
+        limit: z.number().optional().describe('默认 100'),
+        cursor: z.string().optional(),
+      },
+    },
+    async ({ tabId, captureId, minWidth, minHeight, urlContains, limit = 100, cursor }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('image_dom_list', { tabId: t.tabId });
+      if (!r.ok) return toMcp(r);
+      const domItems = (r.data as { items: ImageItem[]; pageUrl: string }).items;
+      const byUrl = new Map<string, ImageItem>();
+      for (const item of domItems) byUrl.set(item.finalUrl || item.originalUrl, item);
+
+      const cap = captureId ? store.get(captureId) : store.findActiveByTab(t.tabId);
+      if (cap) {
+        for (const req of cap.requests.values()) {
+          const isImage =
+            (req.mimeType ?? '').startsWith('image/') ||
+            req.resourceType === 'Image';
+          if (!isImage) continue;
+          const key = req.url;
+          const existing = byUrl.get(key);
+          if (existing) {
+            if (!existing.source.includes('network')) existing.source.push('network');
+            existing.requestId = existing.requestId ?? req.requestId;
+            continue;
+          }
+          byUrl.set(key, {
+            imageId: '',
+            source: ['network'],
+            pageUrl: '',
+            originalUrl: req.url,
+            finalUrl: req.url,
+            alt: null, width: null, height: null,
+            naturalWidth: null, naturalHeight: null,
+            mimeType: req.mimeType,
+            requestId: req.requestId,
+            availability: 'fetchable',
+          });
+        }
+      }
+      let items = [...byUrl.values()];
+      if (minWidth !== undefined) {
+        items = items.filter((i) => i.naturalWidth === null || i.naturalWidth >= minWidth);
+      }
+      if (minHeight !== undefined) {
+        items = items.filter((i) => i.naturalHeight === null || i.naturalHeight >= minHeight);
+      }
+      if (urlContains) {
+        items = items.filter((i) => (i.finalUrl || i.originalUrl).includes(urlContains));
+      }
+      items.forEach((i, idx) => { i.imageId = `img_${idx + 1}`; });
+      imageCache.set(t.tabId, items);
+      const start = cursor ? Number(cursor) : 0;
+      const page = items.slice(start, start + limit);
+      const next = start + limit < items.length ? String(start + limit) : null;
+      return toMcp(
+        ok({ tabId: t.tabId, total: items.length, items: page }, { nextCursor: next }),
+      );
+    },
+  );
+
+  server.registerTool(
+    'image_export',
+    {
+      description:
+        '导出图片到本机目录，返回逐项结果与 manifest.json。imageIds 引用最近一次 image_list；默认不覆盖已有文件。需要登录态的远程图片可能下载失败并逐项标注原因。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        imageIds: z.array(z.string()).optional().describe('最近一次 image_list 的 imageId'),
+        directory: z.string().describe('导出目录（绝对路径）'),
+        overwrite: z.boolean().optional().default(false),
+        maxFiles: z.number().optional().default(200),
+      },
+    },
+    async ({ tabId, imageIds, directory, overwrite, maxFiles }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const cached = imageCache.get(t.tabId);
+      if (!cached || cached.length === 0) {
+        return toMcp(fail('INVALID_ARGUMENT', '请先调用 image_list 生成图片清单'));
+      }
+      const items = imageIds?.length
+        ? cached.filter((i) => imageIds.includes(i.imageId))
+        : cached;
+      if (items.length === 0) {
+        return toMcp(fail('INVALID_ARGUMENT', 'imageIds 未匹配到任何图片'));
+      }
+      const { results, manifestPath } = await exportImages({
+        items, directory, overwrite, maxFiles, bridge, tabId: t.tabId,
+      });
+      const succeeded = results.filter((r) => r.success && r.filePath).length;
+      const failed = results.filter((r) => !r.success).length;
+      return toMcp(ok({ directory, succeeded, failed, results, manifestPath }));
+    },
+  );
+}
