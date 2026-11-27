@@ -1,4 +1,4 @@
-import type { NetworkRequestSummary } from '@peek/protocol';
+import type { ImageItem, NetworkRequestSummary } from '@peek/protocol';
 
 export interface Capture {
   captureId: string;
@@ -25,6 +25,8 @@ const MAX_CAPTURES = 10;
 export class CaptureStore {
   private captures = new Map<string, Capture>();
   selectedTabId: number | null = null;
+  /** 最近一次 image_list 的结果（tabId -> items），跨请求共享 */
+  imageCache = new Map<number, ImageItem[]>();
 
   create(captureId: string, tabId: number): Capture {
     // 控制内存：淘汰最旧的已停止会话

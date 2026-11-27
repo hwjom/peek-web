@@ -30,6 +30,30 @@ pnpm build
 
 ### 2. 配置 AI 客户端（MCP）
 
+**方式 A：HTTP（豆包等只支持填 URL 的客户端）**
+
+先常驻启动 HTTP 模式服务（同一进程内同时承载扩展 WS 桥）：
+
+```bash
+pnpm --filter @peek/mcp-server start:http
+# 端点：http://127.0.0.1:9428/mcp（Streamable HTTP）
+```
+
+客户端里填：
+
+```json
+{
+  "mcpServers": {
+    "peek-web": {
+      "type": "streamableHttp",
+      "url": "http://127.0.0.1:9428/mcp"
+    }
+  }
+}
+```
+
+**方式 B：stdio（Claude Desktop / Cursor 等支持命令的客户端）**
+
 ```json
 {
   "mcpServers": {
@@ -41,7 +65,7 @@ pnpm build
 }
 ```
 
-注意：一个服务实例只对应一个端口。客户端拉起服务后，不要再手动跑第二个实例（端口冲突）。`~/.peek-web/config.json` 只存端口与产物目录。
+注意：一个服务实例只对应一组端口（WS 9427 + HTTP 9428）。HTTP 模式下服务需常驻，客户端不会替你拉起；stdio 模式由客户端自动拉起，两种方式不要同时跑。`~/.peek-web/config.json` 只存端口与产物目录。
 
 ### 3. 授权与使用
 

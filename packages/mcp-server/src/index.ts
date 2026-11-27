@@ -6,6 +6,7 @@ import { loadOrCreateConfig, CONFIG_FILE_PATH } from './config.js';
 import { Bridge } from './bridge.js';
 import { CaptureStore } from './store.js';
 import { registerTools } from './tools.js';
+import { startHttpServer, DEFAULT_HTTP_PORT } from './http.js';
 
 async function main(): Promise<void> {
   const config = loadOrCreateConfig();
@@ -25,6 +26,14 @@ async function main(): Promise<void> {
   });
 
   await bridge.start();
+
+  if (process.argv.includes('--http')) {
+    // HTTP 模式：供只支持 URL 的 MCP 客户端（如豆包）连接；需常驻运行
+    const httpPort = Number(process.env.PEEK_HTTP_PORT) || DEFAULT_HTTP_PORT;
+    await startHttpServer(bridge, store, config, httpPort);
+    console.error(`[peek] MCP server ready (HTTP). 配置见 ${CONFIG_FILE_PATH}`);
+    return;
+  }
 
   const server = new McpServer({ name: 'peek-web', version: '0.1.0' });
   registerTools(server, bridge, store, config);

@@ -33,7 +33,7 @@ export function registerTools(
   store: CaptureStore,
   config: PeekConfig,
 ): void {
-  const imageCache = new Map<number, ImageItem[]>();
+  const imageCache = store.imageCache;
 
   function resolveTab(tabId?: number): number | null {
     return tabId ?? store.selectedTabId;
