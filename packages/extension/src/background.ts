@@ -71,12 +71,20 @@ async function connect(): Promise<void> {
       void handleCommand(msg);
       return;
     }
+    if (msg.kind === 'event') {
+      if (msg.event === 'presence') broadcastPresence(msg.payload);
+      return;
+    }
     // pong / 其他忽略
   };
   ws.onclose = () => {
     connState = 'disconnected';
     stopPing();
     ws = null;
+    broadcastPresence({
+      state: 'gone', reason: 'disconnected', waitingCount: 0,
+      activeWaitId: null, updatedAt: Date.now(),
+    });
     scheduleReconnect();
   };
   ws.onerror = () => ws?.close();
@@ -107,6 +115,16 @@ function sendEvent(event: string, payload: unknown): boolean {
     return true;
   }
   return false;
+}
+
+/** 把 presence 快照广播到所有已注入内容脚本的标签页 */
+function broadcastPresence(payload: unknown): void {
+  chrome.tabs.query({}, (tabs) => {
+    for (const t of tabs) {
+      if (t.id === undefined) continue;
+      chrome.tabs.sendMessage(t.id, { type: 'presence', payload }).catch(() => {});
+    }
+  });
 }
 
 // MV3 Service Worker 可能被回收；alarm 兜底保证重连

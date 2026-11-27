@@ -168,6 +168,21 @@ export interface UserMessage {
 /** 扩展 -> 服务的 user-message 事件载荷（不含服务端字段） */
 export type UserMessagePayload = Omit<UserMessage, 'messageId' | 'seq'>;
 
+/** AI 会话在线状态：waiting=有在途等待请求；idle=无在途请求；gone=请求被中止/连接断开 */
+export type PresenceState = 'waiting' | 'idle' | 'gone';
+
+/** waiter 释放原因：delivered=消息送达；timeout=长轮询超时；aborted=客户端中止；disconnected=桥接断开 */
+export type PresenceReleaseReason = 'delivered' | 'timeout' | 'aborted' | 'disconnected' | null;
+
+/** 服务端 -> 扩展的 presence 心跳/状态快照 */
+export interface PresenceInfo {
+  state: PresenceState;
+  waitingCount: number;
+  activeWaitId: string | null;
+  reason: PresenceReleaseReason;
+  updatedAt: number;
+}
+
 export type ImageSource = 'dom' | 'network';
 
 export interface ImageItem {
@@ -201,7 +216,7 @@ export interface ResultMsg {
 }
 export interface EventMsg {
   kind: 'event';
-  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick' | 'user-message';
+  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick' | 'user-message' | 'presence';
   payload: unknown;
 }
 export interface PongMsg {

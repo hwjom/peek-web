@@ -138,6 +138,13 @@ export class Bridge {
     return this.ext !== null && this.ext.readyState === WebSocket.OPEN;
   }
 
+  /** 服务端主动向扩展推送事件（如 presence 心跳）；未连接返回 false */
+  pushEvent(event: string, payload: unknown): boolean {
+    if (!this.connected) return false;
+    this.ext!.send(JSON.stringify({ kind: 'event', event, payload }));
+    return true;
+  }
+
   status() {
     return {
       serverVersion: SERVER_VERSION,
