@@ -101,10 +101,12 @@ function stopPing(): void {
   if (pingTimer) { clearInterval(pingTimer); pingTimer = null; }
 }
 
-function sendEvent(event: string, payload: unknown): void {
+function sendEvent(event: string, payload: unknown): boolean {
   if (ws?.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify({ kind: 'event', event, payload }));
+    return true;
   }
+  return false;
 }
 
 // MV3 Service Worker 可能被回收；alarm 兜底保证重连
@@ -254,6 +256,10 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       return contentCommand(tabId!, { type: 'locator_highlight_clear' });
     case 'locator_highlight_selector':
       return contentCommand(tabId!, { type: 'locator_highlight_selector', ...p });
+    case 'chat_pick':
+      return contentCommand(tabId!, { type: 'chat_pick', action: p.action ?? 'start' });
+    case 'chat_reply':
+      return contentCommand(tabId!, { type: 'chat_reply', text: p.text });
     default:
       return err('INVALID_ARGUMENT', `未知命令: ${command}`);
   }
@@ -449,6 +455,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     sendResponse({ ok: true });
     return false;
+  }
+  // 内容脚本：用户在对话面板发送了一条消息 -> 推入服务端用户消息队列
+  if (m.type === 'chat-user-message') {
+    const tabId = sender.tab?.id;
+    if (tabId === undefined) {
+      sendResponse({ ok: false, message: '无法识别来源标签页' });
+      return false;
+    }
+    const sent = sendEvent('user-message', { tabId, ...(m.payload as Record<string, unknown>) });
+    sendResponse(sent ? { ok: true } : { ok: false, message: '本地 MCP 服务未连接（见扩展弹窗）' });
+    return false;
+  }
+  if (m.type === 'popup-chat-pick') {
+    void (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined) { sendResponse({ ok: false, message: '无活动标签页' }); return; }
+      const r = await contentCommand(tab.id, { type: 'chat_pick', action: 'start' });
+      sendResponse({ ok: r.ok, tabId: tab.id, error: r.error ?? null });
+    })();
+    return true;
   }
   if (m.type === 'popup-pick') {
     void (async () => {

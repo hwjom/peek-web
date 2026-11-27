@@ -51,6 +51,18 @@ $('pick').addEventListener('click', async () => {
   }
 });
 
+$('chat').addEventListener('click', async () => {
+  const r = (await chrome.runtime.sendMessage({ type: 'popup-chat-pick' })) as {
+    ok: boolean; tabId?: number; error?: { message?: string } | null;
+  };
+  if (r.ok) {
+    $('meta').textContent = `元素对话已开启（标签页 ${r.tabId}）：点击页面元素打开对话面板，Esc 取消`;
+    window.close();
+  } else {
+    $('meta').textContent = `开启失败：${r.error?.message ?? '无活动标签页或页面受限'}`;
+  }
+});
+
 $('disconnect').addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'popup-disconnect' });
   setTimeout(refresh, 300);

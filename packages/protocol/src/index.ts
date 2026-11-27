@@ -141,6 +141,33 @@ export const LOCATOR_MSG_RES = '__peekLocatorRes';
 export const LOCATOR_TARGET_ATTR = 'data-peek-loc-target';
 export const LOCATOR_MARK_ATTR = 'data-peek-loc-mark';
 
+// ---------------- 用户元素对话（人 -> AI 反向通道） ----------------
+
+/** 用户在页面上选中的对话目标元素上下文 */
+export interface UserElementContext {
+  selector: string;
+  tagName: string;
+  textPreview: string;
+  outerHTML: string;
+  outerHTMLTruncated: boolean;
+  rect: { x: number; y: number; width: number; height: number };
+}
+
+/** 用户从页面发给 AI 的一条消息（服务端入队时补 messageId/seq） */
+export interface UserMessage {
+  messageId: string;
+  seq: number;
+  tabId: number;
+  url: string;
+  title: string;
+  text: string;
+  element: UserElementContext | null;
+  createdAt: number;
+}
+
+/** 扩展 -> 服务的 user-message 事件载荷（不含服务端字段） */
+export type UserMessagePayload = Omit<UserMessage, 'messageId' | 'seq'>;
+
 export type ImageSource = 'dom' | 'network';
 
 export interface ImageItem {
@@ -174,7 +201,7 @@ export interface ResultMsg {
 }
 export interface EventMsg {
   kind: 'event';
-  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick';
+  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick' | 'user-message';
   payload: unknown;
 }
 export interface PongMsg {
@@ -216,7 +243,9 @@ export type ExtensionCommand =
   | 'locator_from_source'
   | 'locator_pick'
   | 'locator_highlight_clear'
-  | 'locator_highlight_selector';
+  | 'locator_highlight_selector'
+  | 'chat_pick'
+  | 'chat_reply';
 
 export type BridgeMessage =
   | HelloMsg
@@ -243,7 +272,9 @@ export interface ContentRequest {
     | 'locator_from_source'
     | 'locator_pick'
     | 'locator_highlight_clear'
-    | 'locator_highlight_selector';
+    | 'locator_highlight_selector'
+    | 'chat_pick'
+    | 'chat_reply';
   [key: string]: unknown;
 }
 

@@ -12,7 +12,7 @@ import type {
 } from '@peek/protocol';
 import { maskHeaders } from '@peek/protocol';
 import type { Bridge } from './bridge.js';
-import type { CaptureStore, NetworkFilters } from './store.js';
+import type { CaptureStore, NetworkFilters, UserMessageStore } from './store.js';
 import { exportImages, saveArtifact } from './files.js';
 import type { PeekConfig } from './config.js';
 import { saveConfig } from './config.js';
@@ -38,6 +38,7 @@ export function registerTools(
   bridge: Bridge,
   store: CaptureStore,
   config: PeekConfig,
+  messages: UserMessageStore,
 ): void {
   const imageCache = store.imageCache;
 
@@ -822,6 +823,49 @@ export function registerTools(
         if (ws.warning) warnings.push(ws.warning);
       }
       return toMcp(ok({ pick: { ...pick, element: { ...pick.element, tabId: t.tabId }, absolutePath } }, { warnings }));
+    },
+  );
+
+  // ---------- 用户元素对话（人 -> AI 反向通道） ----------
+  server.registerTool(
+    'wait_for_user_message',
+    {
+      description:
+        '长轮询等待用户从页面发来的消息（人 -> AI 反向通道）。用户在扩展弹窗点「元素对话」，在页面上点击目标元素后于浮动面板中输入并发送；消息包含页面 URL/标题、用户文本与元素上下文（selector、outerHTML 截断、位置）。有积压立即返回；超时返回 messages=[] 且 timedOut=true，继续调用本工具即可持续等待。收到消息后可用现有工具读取/操作页面，并用 reply_to_user 把回复展示到页面面板。',
+      inputSchema: {
+        timeoutSec: z.number().optional().default(60).describe('等待上限秒数，默认 60，范围 1~180'),
+      },
+    },
+    async ({ timeoutSec }) => {
+      const ms = Math.min(Math.max(timeoutSec ?? 60, 1), 180) * 1000;
+      const msgs = await messages.wait(ms);
+      return toMcp(ok({
+        messages: msgs,
+        timedOut: msgs.length === 0,
+        pendingCount: messages.pendingCount,
+      }));
+    },
+  );
+
+  server.registerTool(
+    'reply_to_user',
+    {
+      description:
+        '把 AI 的回复文本推送到页面浮动对话面板（配合 wait_for_user_message 形成对话闭环）。面板已关闭时 delivered=false，内容不会展示，此时应直接在 AI 客户端会话中回复。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        text: z.string().describe('回复文本，展示在页面对话面板中'),
+      },
+    },
+    async ({ tabId, text }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('chat_reply', { tabId: t.tabId, text });
+      if (!r.ok) return toMcp(r);
+      const d = r.data as { delivered: boolean };
+      const warnings: string[] = [];
+      if (!d.delivered) warnings.push('页面对话面板未打开，回复未展示；请在 AI 客户端会话中回复用户');
+      return toMcp(ok({ delivered: d.delivered }, { warnings }));
     },
   );
 }
