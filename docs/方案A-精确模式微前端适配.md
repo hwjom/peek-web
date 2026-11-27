@@ -1,6 +1,6 @@
 # 方案 A：精确模式接入微前端（多适配器注册表 + 归属路由）
 
-> 状态：方案已确认，未实施。
+> 状态：已实施并验收（测试工程实测，见 §5）。
 > 改动范围：仅插件项目 `packages/dev-adapter-react`；业务代码接入契约不变。
 > 关联调研：`docs/qiankun-定位方案.md`（含实测复现证据）。
 
@@ -86,6 +86,13 @@ qiankun 把主/子应用挂在同一个 document。业务代码在子应用项�
 4. 源码→页面反查：子应用文件只命中子应用渲染的节点。
 5. 单应用 playground 回归：行为与现状一致。
 6. （条件允许）webpack 子应用或模拟 ProxySandbox 环境验证消息校验修复。
+
+实测结果（vite useDevMode 形态）：1–5 全部通过。
+probe 返回双应用各自诊断（qk-main 17 条 / qk-sub 45 条）；子应用订单行 → qk-sub EXACT
+OrderPage.tsx:59；主应用按钮 → qk-main EXACT Shell.tsx:30；卸载后 OrderPage 反查
+NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为不变。
+第 6 项（完整 ProxySandbox）本轮未覆盖，vite useDevMode 跑真实 window 会掩盖该路径，
+留待 webpack 子应用环境补测。
 
 ## 6. 风险与边界
 
