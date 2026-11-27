@@ -320,6 +320,7 @@ function init(): void {
           reason: string | null;
         };
         const matches: Array<{ element: ElementRef; source: SourceLocation }> = [];
+        const highlightItems: Array<{ el: Element; label: string }> = [];
         for (const m of d.marks) {
           const el = document.querySelector(`[${LOCATOR_MARK_ATTR}="${m.mark}"]`);
           if (!el) continue;
@@ -339,14 +340,13 @@ function init(): void {
             },
             source: m.source,
           });
+          highlightItems.push({ el, label: `${m.source.filePath}:${m.source.line}` });
         }
-        if (r.highlight !== false && matches.length > 0) {
+        if (r.highlight !== false && highlightItems.length > 0) {
           drawHighlights(
-            matches.map((m) => ({
-              rect: m.element.rect!,
-              label: `${m.source.filePath}:${m.source.line}`,
-            })),
-            (r.highlightMs as number) ?? 8000,
+            highlightItems,
+            (r.highlightMs as number) ?? 30000,
+            r.persistent === true,
           );
         }
         return {
@@ -399,7 +399,8 @@ function init(): void {
           return err('SELECTOR_INVALID', `非法选择器: ${selector}`);
         }
         const limit = (r.limit as number) ?? 20;
-        const matches = nodes.slice(0, limit).map((el, i) => {
+        const picked = nodes.slice(0, limit);
+        const matches = picked.map((el, i) => {
           const elementId = `el_${++counter}`;
           registry.set(elementId, el);
           const b = el.getBoundingClientRect();
@@ -414,13 +415,14 @@ function init(): void {
             index: i,
           };
         });
-        if (r.highlight !== false && matches.length > 0) {
+        if (r.highlight !== false && picked.length > 0) {
           drawHighlights(
-            matches.map((m) => ({
-              rect: m.rect,
-              label: `${selector} · ${m.index + 1}/${matches.length}`,
+            picked.map((el, i) => ({
+              el,
+              label: `${selector} · ${i + 1}/${picked.length}`,
             })),
-            (r.highlightMs as number) ?? 8000,
+            (r.highlightMs as number) ?? 30000,
+            r.persistent === true,
           );
         }
         return {
@@ -484,6 +486,9 @@ function init(): void {
 
   const OVERLAY_ID = '__peek_locator_overlay__';
   let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+  let highlightPairs: Array<{ el: Element; box: HTMLDivElement }> = [];
+  let highlightRaf: number | null = null;
+  let highlightTracking = false;
 
   function overlayRoot(): HTMLDivElement {
     let root = document.getElementById(OVERLAY_ID) as HTMLDivElement | null;
@@ -497,24 +502,57 @@ function init(): void {
     return root;
   }
 
+  // 框跟随元素：滚动/缩放/重渲染后按当前 rect 重算坐标，节点被移除则隐藏该框
+  function repositionHighlights(): void {
+    highlightRaf = null;
+    for (const { el, box } of highlightPairs) {
+      if (!el.isConnected) { box.style.display = 'none'; continue; }
+      const b = el.getBoundingClientRect();
+      box.style.display = '';
+      box.style.left = `${b.x - 2}px`;
+      box.style.top = `${b.y - 2}px`;
+      box.style.width = `${b.width + 4}px`;
+      box.style.height = `${b.height + 4}px`;
+    }
+  }
+
+  function scheduleReposition(): void {
+    if (highlightRaf == null) highlightRaf = requestAnimationFrame(repositionHighlights);
+  }
+
+  function startTracking(): void {
+    if (highlightTracking) return;
+    highlightTracking = true;
+    window.addEventListener('scroll', scheduleReposition, true);
+    window.addEventListener('resize', scheduleReposition);
+  }
+
+  function stopTracking(): void {
+    if (!highlightTracking) return;
+    highlightTracking = false;
+    window.removeEventListener('scroll', scheduleReposition, true);
+    window.removeEventListener('resize', scheduleReposition);
+  }
+
   function clearHighlights(): void {
     if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+    if (highlightRaf != null) { cancelAnimationFrame(highlightRaf); highlightRaf = null; }
+    stopTracking();
+    highlightPairs = [];
     document.getElementById(OVERLAY_ID)?.remove();
   }
 
   function drawHighlights(
-    items: Array<{ rect: { x: number; y: number; width: number; height: number }; label: string }>,
+    items: Array<{ el: Element; label: string }>,
     ttlMs: number,
+    persistent = false,
   ): void {
     clearHighlights();
     const root = overlayRoot();
-    for (const item of items) {
-      const { rect, label } = item;
+    highlightPairs = items.map(({ el, label }) => {
       const box = document.createElement('div');
       box.style.cssText =
-        `position:fixed;left:${rect.x - 2}px;top:${rect.y - 2}px;` +
-        `width:${rect.width + 4}px;height:${rect.height + 4}px;` +
-        'border:2px solid #7c5cff;border-radius:3px;background:rgba(124,92,255,.08);';
+        'position:fixed;border:2px solid #7c5cff;border-radius:3px;background:rgba(124,92,255,.08);';
       const tag = document.createElement('div');
       tag.textContent = label;
       tag.style.cssText =
@@ -523,8 +561,12 @@ function init(): void {
         'font:11px/18px ui-monospace,Menlo,monospace;padding:0 6px;border-radius:3px 3px 3px 0;';
       box.appendChild(tag);
       root.appendChild(box);
-    }
-    highlightTimer = setTimeout(clearHighlights, ttlMs);
+      return { el, box };
+    });
+    repositionHighlights();
+    startTracking();
+    // persistent=true 时常驻，仅由 locator_highlight_clear 手动停止
+    if (!persistent && ttlMs > 0) highlightTimer = setTimeout(clearHighlights, ttlMs);
   }
 
   // ---------------- 选取模式（页面 -> 源码） ----------------
@@ -592,8 +634,8 @@ function init(): void {
     stopPick();
     if (info?.primary) {
       drawHighlights(
-        [{ rect: element.rect!, label: `${info.primary.filePath}:${info.primary.line}` }],
-        5000,
+        [{ el, label: `${info.primary.filePath}:${info.primary.line}` }],
+        30000,
       );
     }
     // 结果推送给 background -> 服务端缓存，供 source_get_pick 读取
