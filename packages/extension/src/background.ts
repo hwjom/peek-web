@@ -91,6 +91,12 @@ async function connect(): Promise<void> {
     }
     if (msg.kind === 'event') {
       if (msg.event === 'presence') broadcastPresence(msg.payload);
+      if (msg.event === 'message-status') {
+        const p = msg.payload as { tabId?: number };
+        if (p.tabId !== undefined) {
+          chrome.tabs.sendMessage(p.tabId, { type: 'chat_message_status', payload: p }).catch(() => {});
+        }
+      }
       return;
     }
     // pong / 其他忽略
@@ -205,6 +211,22 @@ async function requireAuthorized(tabId: number): Promise<ToolError | null> {
   };
 }
 
+// 授权态变化 → 通知对应标签页的内容脚本显隐 Dock（覆盖 popup 开关 / ⌥A / 清除重置等所有入口）
+async function notifyAuthState(tabId: number, authorized: boolean): Promise<void> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'auth_state', payload: { authorized } });
+  } catch {
+    // 内容脚本未注入或页面受限：忽略
+  }
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.authorizedTabs) return;
+  const old = (changes.authorizedTabs.oldValue as number[] | undefined) ?? [];
+  const next = (changes.authorizedTabs.newValue as number[] | undefined) ?? [];
+  for (const id of next) if (!old.includes(id)) void notifyAuthState(id, true);
+  for (const id of old) if (!next.includes(id)) void notifyAuthState(id, false);
+});
+
 // ---------------- 内容脚本 ----------------
 
 async function sendToContent(tabId: number, req: Record<string, unknown>): Promise<ContentResponse> {
@@ -235,6 +257,36 @@ async function contentCommand(tabId: number, req: Record<string, unknown>): Prom
   if (injected) return { ok: false, error: injected };
   return sendToContent(tabId, req);
 }
+
+// ---------------- 主动注入：Dock / 快捷键常驻 ----------------
+// 内容脚本不再只等 AI 命令按需注入：页面加载完成 / 切换标签 / SW 启动时
+// 主动注入 http(s) 页面，保证 Dock 与 ⌥G / ⌥A 在任何普通页面可用。
+// 受限页面（chrome:// 等）静默跳过；__peekInjected 守卫防重复初始化。
+
+async function injectIfEligible(tabId: number, url?: string): Promise<void> {
+  if (url && !/^https?:/i.test(url)) return;
+  const ping = await sendToContent(tabId, { type: 'ping' });
+  if (ping.ok) return;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+  } catch {
+    // 受限页面 / 无权限：静默跳过
+  }
+}
+
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status === 'complete') void injectIfEligible(tabId, tab.url);
+});
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void chrome.tabs.get(tabId)
+    .then((t) => injectIfEligible(tabId, t.url))
+    .catch(() => {});
+});
+void chrome.tabs.query({}).then((tabs) => {
+  for (const t of tabs) {
+    if (t.id !== undefined) void injectIfEligible(t.id, t.url);
+  }
+}).catch(() => {});
 
 // ---------------- 命令分发 ----------------
 
@@ -531,6 +583,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     sendResponse(sent ? { ok: true } : { ok: false, message: '本地 MCP 服务未连接（见扩展弹窗）' });
     return false;
   }
+  // 内容脚本：查询本标签页授权态（决定 Dock 是否显示）
+  if (m.type === 'content-auth-state') {
+    const tabId = sender.tab?.id;
+    void getAuthorizedTabs().then((tabs) => {
+      sendResponse({ ok: true, authorized: tabId !== undefined && tabs.includes(tabId) });
+    });
+    return true;
+  }
+  // 内容脚本：⌥A 切换当前标签页授权
+  if (m.type === 'content-auth-toggle') {
+    const tabId = sender.tab?.id;
+    if (tabId === undefined) { sendResponse({ ok: false }); return false; }
+    void (async () => {
+      const tabs = await getAuthorizedTabs();
+      const authorized = !tabs.includes(tabId);
+      await chrome.storage.session.set({
+        authorizedTabs: authorized ? [...tabs, tabId] : tabs.filter((t) => t !== tabId),
+      });
+      sendResponse({ ok: true, authorized });
+    })();
+    return true;
+  }
   if (m.type === 'popup-chat-pick') {
     void (async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
@@ -566,13 +640,46 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (m.type === 'popup-status') {
     void (async () => {
       const { port, enabled } = await getSettings();
+      const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const authorizedTabs = await getAuthorizedTabs();
       sendResponse({
         state: connState,
         port,
         enabled,
-        authorizedTabs: await getAuthorizedTabs(),
+        authorizedTabs,
         capturingTabs: [...captures.keys()],
+        activeTabId: active?.id ?? null,
+        activeTabAuthorized: active?.id !== undefined && authorizedTabs.includes(active.id),
       });
+    })();
+    return true;
+  }
+  // Popup：授权开关（对当前活动标签页取反）
+  if (m.type === 'popup-auth-toggle') {
+    void (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined) { sendResponse({ ok: false }); return; }
+      const tabs = await getAuthorizedTabs();
+      const authorized = !tabs.includes(tab.id);
+      await chrome.storage.session.set({
+        authorizedTabs: authorized ? [...tabs, tab.id] : tabs.filter((t) => t !== tab.id),
+      });
+      sendResponse({ ok: true, tabId: tab.id, authorized });
+    })();
+    return true;
+  }
+  // Popup：清除痕迹并重置（本地存储 + 服务端缓存）
+  if (m.type === 'popup-wipe') {
+    void (async () => {
+      const server = await sendRequest('wipe_data');
+      await chrome.storage.session.remove('authorizedTabs');
+      await chrome.storage.local.remove(['dockState', 'hotkeysEnabled']);
+      await chrome.storage.local.set({ port: DEFAULT_PORT, enabled: true });
+      ws?.close();
+      ws = null;
+      reconnectDelay = 1000;
+      await connect();
+      sendResponse({ ok: true, serverCleared: server.ok, serverError: server.error ?? null });
     })();
     return true;
   }

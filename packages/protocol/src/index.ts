@@ -163,6 +163,8 @@ export interface UserMessage {
   text: string;
   element: UserElementContext | null;
   createdAt: number;
+  /** 内容脚本生成的客户端 ID，用于投递回执对账（服务端原样透传） */
+  clientMsgId?: string;
 }
 
 /** 扩展 -> 服务的 user-message 事件载荷（不含服务端字段） */
@@ -192,8 +194,8 @@ export interface OpenEditorResult {
   error: string | null;
 }
 
-/** 扩展 -> 服务的 RPC 请求（打开编辑器、编辑器配置） */
-export type ExtensionRequest = 'open_editor' | 'editor_info' | 'editor_select';
+/** 扩展 -> 服务的 RPC 请求（打开编辑器、编辑器配置、清除痕迹） */
+export type ExtensionRequest = 'open_editor' | 'editor_info' | 'editor_select' | 'wipe_data';
 
 export interface RequestMsg {
   kind: 'request';
@@ -211,8 +213,8 @@ export interface RequestResultMsg {
   error?: ToolError;
 }
 
-/** AI 会话在线状态：waiting=有在途等待请求；idle=无在途请求；gone=请求被中止/连接断开 */
-export type PresenceState = 'waiting' | 'idle' | 'gone';
+/** AI 会话在线状态：waiting=有在途等待请求；idle=无在途请求；gone=显式中止/连接断开；unknown=心跳超时（仅扩展侧降级，不代表会话结束） */
+export type PresenceState = 'waiting' | 'idle' | 'gone' | 'unknown';
 
 /** waiter 释放原因：delivered=消息送达；timeout=长轮询超时；aborted=客户端中止；disconnected=桥接断开 */
 export type PresenceReleaseReason = 'delivered' | 'timeout' | 'aborted' | 'disconnected' | null;
@@ -259,8 +261,16 @@ export interface ResultMsg {
 }
 export interface EventMsg {
   kind: 'event';
-  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick' | 'user-message' | 'presence';
+  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick' | 'user-message' | 'presence' | 'message-status';
   payload: unknown;
+}
+
+/** 服务端 -> 扩展：用户消息投递回执（事件驱动，非心跳采样） */
+export interface MessageStatusPayload {
+  tabId: number;
+  clientMsgIds: string[];
+  status: 'delivered';
+  at: number;
 }
 export interface PongMsg {
   kind: 'pong';
@@ -334,7 +344,8 @@ export interface ContentRequest {
     | 'locator_highlight_clear'
     | 'locator_highlight_selector'
     | 'chat_pick'
-    | 'chat_reply';
+    | 'chat_reply'
+    | 'chat_message_status';
   [key: string]: unknown;
 }
 

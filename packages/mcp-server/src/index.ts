@@ -16,6 +16,20 @@ async function main(): Promise<void> {
   const messages = new UserMessageStore();
   const bridge = new Bridge(config);
 
+  // 消息投递回执：AI 会话消费消息时按 tabId 分组推送给扩展（事件驱动，供页面打勾）
+  messages.onDelivered = (delivered) => {
+    const byTab = new Map<number, string[]>();
+    for (const m of delivered) {
+      if (!m.clientMsgId) continue;
+      const ids = byTab.get(m.tabId) ?? [];
+      ids.push(m.clientMsgId);
+      byTab.set(m.tabId, ids);
+    }
+    for (const [tabId, clientMsgIds] of byTab) {
+      bridge.pushEvent('message-status', { tabId, clientMsgIds, status: 'delivered', at: Date.now() });
+    }
+  };
+
   bridge.onEvent((event, payload) => {
     if (event === 'network-request') {
       store.upsertRequest(payload as NetworkRequestSummary);
@@ -82,6 +96,14 @@ async function main(): Promise<void> {
         return { ok: false, error: { code: 'EDITOR_LAUNCH_FAILED', message: result.error ?? '编辑器启动失败' } };
       }
       return { ok: true, data: result };
+    }
+    if (request === 'wipe_data') {
+      store.clearCaches();
+      messages.clearQueue();
+      return {
+        ok: true,
+        data: { cleared: ['lastPicks', 'imageCache', 'networkBuffers', 'userMessageQueue'] },
+      };
     }
     return { ok: false, error: { code: 'INVALID_ARGUMENT', message: `未知请求: ${request}` } };
   });

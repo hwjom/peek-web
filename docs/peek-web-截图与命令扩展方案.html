@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Peek Web page_screenshot 三层设计方案与通用浏览器命令缺口盘点（对照 Chrome DevTools MCP / Playwright MCP）。讨论稿，不改插件代码。">
+  <title>Peek Web · 截图方案与命令扩展</title>
+  <style>
+    :root {
+      --ink: #15211c;
+      --muted: #64716a;
+      --paper: #f4f5ef;
+      --card: #ffffff;
+      --line: #dce1d9;
+      --green: #176b4d;
+      --lime: #c9f36b;
+      --cyan: #83dfe5;
+      --orange: #ffb46a;
+      --violet: #b9a8ff;
+      --red: #d65b4b;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+      --sans: Inter, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0; color: var(--ink);
+      background:
+        linear-gradient(rgba(21,33,28,.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(21,33,28,.035) 1px, transparent 1px),
+        var(--paper);
+      background-size: 32px 32px;
+      font-family: var(--sans); line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    .shell { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
+
+    .topbar { position: sticky; top: 0; z-index: 20; border-bottom: 1px solid rgba(220,225,217,.9); background: rgba(244,245,239,.88); backdrop-filter: blur(16px); }
+    .topbar-inner { min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -.02em; }
+    .brand-mark { width: 28px; height: 28px; border-radius: 8px; background: var(--ink); display: grid; place-items: center; color: var(--lime); font-family: var(--mono); font-size: 14px; }
+    .nav { display: flex; gap: 6px; }
+    .nav a { text-decoration: none; color: var(--muted); font-size: 13px; font-weight: 650; padding: 7px 11px; border-radius: 999px; transition: .2s ease; }
+    .nav a:hover { color: var(--ink); background: #e5e9df; }
+
+    .hero { padding: 72px 0 40px; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 8px; margin-bottom: 20px; font-family: var(--mono); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--green); }
+    .eyebrow::before { content: ""; width: 22px; height: 2px; background: currentColor; }
+    h1 { font-size: clamp(36px, 5.8vw, 64px); line-height: 1.1; letter-spacing: -.05em; max-width: 940px; margin: 0 0 24px; font-weight: 850; }
+    h1 .highlight { position: relative; display: inline-block; z-index: 0; white-space: nowrap; }
+    h1 .highlight::after { content: ""; position: absolute; z-index: -1; left: -5px; right: -8px; bottom: 2px; height: .34em; background: var(--lime); transform: rotate(-1.2deg); border-radius: 2px; }
+    .hero-copy { max-width: 780px; margin: 0; color: var(--muted); font-size: 17px; }
+    .hero-copy strong { color: var(--ink); }
+    .meta { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 26px; }
+    .pill { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.62); color: var(--muted); font-size: 12px; font-weight: 650; }
+    .pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+
+    section { padding: 40px 0 26px; }
+    .section-head { display: flex; align-items: end; justify-content: space-between; gap: 20px; margin-bottom: 22px; }
+    .section-kicker { font-family: var(--mono); font-size: 12px; color: var(--green); font-weight: 700; }
+    h2 { font-size: clamp(26px, 4vw, 38px); letter-spacing: -.04em; line-height: 1.2; margin: 4px 0 0; }
+    .section-note { max-width: 400px; color: var(--muted); font-size: 13px; margin: 0; text-align: right; }
+
+    .card { border: 1px solid var(--line); border-radius: 18px; background: rgba(255,255,255,.78); padding: 24px 26px; margin-bottom: 18px; }
+    .card h3 { margin: 0 0 10px; font-size: 19px; letter-spacing: -.02em; }
+    .card p { margin: 8px 0; font-size: 14px; color: var(--muted); }
+    .card p strong, .card li strong { color: var(--ink); }
+    .card ul, .card ol { margin: 8px 0; padding-left: 22px; font-size: 14px; color: var(--muted); }
+    .card li { margin: 5px 0; }
+    .kicker { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; color: var(--green); font-weight: 700; text-transform: uppercase; }
+
+    .diagram { font-family: var(--mono); font-size: 13px; line-height: 1.9; background: var(--ink); color: #d9e4dc; border-radius: 14px; padding: 20px 24px; overflow-x: auto; white-space: pre; margin: 14px 0; }
+    .diagram .hl { color: var(--lime); }
+    .diagram .dim { color: #8fa096; }
+
+    code { font-family: var(--mono); font-size: .92em; background: #eef1e8; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; color: var(--ink); }
+    .diagram code { background: none; border: none; padding: 0; color: inherit; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; background: rgba(255,255,255,.82); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+    .table-wrap { border: 1px solid var(--line); border-radius: 14px; overflow-x: auto; margin: 14px 0; background: rgba(255,255,255,.82); }
+    .table-wrap table { border: none; border-radius: 0; }
+    th { text-align: left; font-size: 12px; letter-spacing: .04em; color: var(--muted); font-weight: 700; background: #eef1e8; padding: 10px 14px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+    td { padding: 10px 14px; border-bottom: 1px solid #e8ece3; vertical-align: top; color: var(--ink); }
+    tr:last-child td { border-bottom: none; }
+    td .sub { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+    td code { white-space: nowrap; }
+
+    .tag { display: inline-block; font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: #fff; color: var(--muted); white-space: nowrap; }
+    .tag.read { color: var(--green); border-color: #bcd9c9; background: #eef8d9; }
+    .tag.write { color: #9a5b1f; border-color: #ecd3b4; background: #fdf1e0; }
+    .tag.gate { color: #8a4fbf; border-color: #d9ccf5; background: #f2ecff; }
+    .tag.top { color: var(--green); border-color: #bcd9c9; background: var(--lime); }
+
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+    .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    @media (max-width: 900px) { .grid2, .grid3 { grid-template-columns: 1fr; } .section-head { flex-direction: column; align-items: start; } .section-note { text-align: left; } }
+
+    .check { list-style: none; padding: 0; margin: 10px 0; }
+    .check li { position: relative; padding-left: 28px; margin: 8px 0; font-size: 14px; color: var(--muted); }
+    .check li::before { content: "✓"; position: absolute; left: 0; top: 0; width: 19px; height: 19px; border-radius: 6px; background: var(--lime); color: var(--ink); font-size: 12px; font-weight: 800; display: grid; place-items: center; margin-top: 3px; }
+    .check li strong { color: var(--ink); }
+
+    .note { border-left: 3px solid var(--orange); background: #fdf6ea; border-radius: 0 12px 12px 0; padding: 14px 18px; font-size: 13.5px; color: #7a5a2e; margin: 14px 0; }
+    .note.green { border-left-color: var(--green); background: #eef6e9; color: #2f5a44; }
+
+    .batch { display: grid; grid-template-columns: 56px 1fr; gap: 16px; align-items: start; border: 1px solid var(--line); border-radius: 16px; background: rgba(255,255,255,.78); padding: 20px 22px; margin-bottom: 14px; }
+    .batch-num { width: 44px; height: 44px; border-radius: 12px; background: var(--ink); color: var(--lime); font-family: var(--mono); font-weight: 700; display: grid; place-items: center; font-size: 15px; }
+    .batch h3 { margin: 0 0 6px; font-size: 17px; }
+    .batch p { margin: 4px 0; font-size: 13.5px; color: var(--muted); }
+
+    .footer { border-top: 1px solid var(--line); margin-top: 40px; padding: 26px 0 46px; color: var(--muted); font-size: 12.5px; }
+    .footer .src { font-family: var(--mono); font-size: 11.5px; }
+    .footer a { color: var(--green); text-decoration: none; }
+  </style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="shell topbar-inner">
+    <div class="brand"><span class="brand-mark">P/</span>Peek Web · 截图与命令扩展</div>
+    <nav class="nav">
+      <a href="#screenshot">01 截图方案</a>
+      <a href="#survey">02 命令盘点</a>
+      <a href="#delivery">03 落地约定</a>
+    </nav>
+  </div>
+</header>
+
+<main class="shell">
+
+  <div class="hero">
+    <span class="eyebrow">Engineering proposal · 2026.11.27</span>
+    <h1>补上<span class="highlight">视觉反馈</span>，<br>再盘点通用命令的缺口。</h1>
+    <p class="hero-copy">
+      链路已实测：扩展 v0.1.0 在线、23 个标签页可读、只读通道全通。但 <strong>MCP 工具、桥接协议、扩展 CDP 三层都没有截图能力</strong>（CDP 仅启用 Network 域）。
+      本稿给出 <strong>page_screenshot</strong> 的三层设计，并对照 Chrome DevTools MCP 与 Playwright MCP 的官方工具清单，盘点值得补的通用命令。
+      与《扩展方向》稿互补：那边是差异化工作流（溯源 / Diff / 录制），这边是它们共用的<strong>通用地基</strong>。
+    </p>
+    <div class="meta">
+      <span class="pill"><i></i>方案讨论稿 · 不改插件代码</span>
+      <span class="pill"><i></i>源码三层已核对</span>
+      <span class="pill"><i></i>业界清单核对日期 2026-11-27</span>
+      <span class="pill"><i></i>业务代码零侵入</span>
+    </div>
+  </div>
+
+  <!-- ===== 01 截图方案 ===== -->
+  <section id="screenshot">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">01 / SCREENSHOT</div>
+        <h2>page_screenshot 三层设计</h2>
+      </div>
+      <p class="section-note">主路径选 CDP <code>Page.captureScreenshot</code>：合成器级像素，天然覆盖 Canvas 绘制内容与跨域 iframe——正好补上 image_export 明确不覆盖的两块。</p>
+    </div>
+
+    <div class="card">
+      <span class="kicker">Pipeline</span>
+      <h3>调用链路</h3>
+      <div class="diagram">MCP <span class="hl">page_screenshot</span> { tabId, format, fullPage, elementId… }
+  └─ ws command <span class="hl">page_screenshot</span>            <span class="dim">packages/protocol · ExtensionCommand 新增</span>
+       └─ background：调试会话复用 → <span class="hl">Page.captureScreenshot</span>
+            └─ base64 回传 → 服务端 saveArtifact 落盘
+                 └─ 返回 <span class="hl">image content</span>（≤阈值内联）+ <span class="hl">artifacts</span> 文件路径</div>
+      <p>读取类能力，<strong>无需标签页授权</strong>，与 README 现行授权模型一致（修改类才需授权）。</p>
+    </div>
+
+    <div class="grid3">
+      <div class="card">
+        <span class="kicker">Layer 1 · protocol</span>
+        <h3>协议层</h3>
+        <ul>
+          <li><code>ExtensionCommand</code> 联合类型新增 <code>'page_screenshot'</code>。</li>
+          <li>新增结果类型 <code>ScreenshotResult</code>：<code>base64 / format / width / height / fullPage / clip? / tabId / url / title</code>。</li>
+          <li>WS <code>maxPayload 64MB</code> 现状足够，无需改动。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="kicker">Layer 2 · extension</span>
+        <h3>扩展后台</h3>
+        <ul>
+          <li><strong>会话复用</strong>：该 tab 抓包中（<code>captures.has</code>）→ 复用现有调试会话，截完<strong>不 detach</strong>；否则 attach('1.3') → 截图 → finally detach。</li>
+          <li>fullPage：<code>Page.getLayoutMetrics</code> 取 cssContentSize + <code>captureBeyondViewport: true</code>。</li>
+          <li>元素截图：接收服务端算好的 <code>clip</code>（CSS px），不在后台引入 DOM 域状态。</li>
+          <li>错误码沿用现有风格：<code>DEBUGGER_CONFLICT / TAB_NOT_FOUND / CAPTURE_FAILED / TIMEOUT</code>。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="kicker">Layer 3 · mcp-server</span>
+        <h3>服务层</h3>
+        <ul>
+          <li>元素定位复用现有体系：<code>dom_query includeRect</code> 拿视口 rect + 滚动偏移 → 换算页面坐标 clip。</li>
+          <li>落盘复用 <code>saveArtifact(artifactsDir, …)</code>，命名 <code>screenshot-{tabId}-{ts}.{ext}</code>。</li>
+          <li><code>toMcp</code> 需扩展支持 MCP <code>image</code> content block（当前仅 text）。</li>
+          <li>内联护栏：base64 ≤ 1MB 才内联图片，超限只回文件路径 + 尺寸元信息，避免撑爆客户端上下文。</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="card">
+      <span class="kicker">API</span>
+      <h3>工具参数（camelCase，沿用现有 zod schema 风格）</h3>
+      <div class="table-wrap">
+        <table>
+          <tr><th>参数</th><th>类型 / 默认</th><th>说明</th></tr>
+          <tr><td><code>tabId</code></td><td>number? · 已选标签页</td><td>缺省走 <code>browser_select_tab</code> 的当前选择</td></tr>
+          <tr><td><code>format</code></td><td>'png' | 'jpeg' · png</td><td>jpeg 配合 quality 控体积</td></tr>
+          <tr><td><code>quality</code></td><td>number? · 80</td><td>仅 jpeg 生效（0–100）</td></tr>
+          <tr><td><code>fullPage</code></td><td>boolean? · false</td><td>整页长图；默认只截视口</td></tr>
+          <tr><td><code>elementId</code> / <code>selector</code></td><td>string? · 二选一</td><td>元素截图，复用 dom_query 的 elementId 体系；导航后旧 id 如实报错</td></tr>
+          <tr><td><code>saveToFile</code></td><td>boolean? · true</td><td>落盘到 artifactsDir 并返回 artifacts</td></tr>
+          <tr><td><code>inline</code></td><td>boolean? · auto</td><td>auto = 小于阈值内联 image content；可强制关闭只拿路径</td></tr>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <span class="kicker">Alternatives · 如实列示</span>
+        <h3>备选路径对比</h3>
+        <ul>
+          <li><strong>chrome.tabs.captureVisibleTab</strong>：无调试提示条；但只能截窗口当前活动标签（非活动需先激活，<strong>抢用户焦点</strong>），无 fullPage / 元素裁剪。收益低于 CDP，仅适合做 <code>DEBUGGER_CONFLICT</code> 时的降级备选。</li>
+          <li><strong>content script 注入 html2canvas</strong>：无调试条、不依赖 debugger；但第三方重绘保真不可信（字体 / 滤镜 / 跨域资源），且违背零侵入原则。不作主路径。</li>
+        </ul>
+        <div class="note">调试提示条「Peek Web 已开始调试此浏览器」会短暂出现，与抓包一致，属预期行为；截图完成即 detach 消失。DevTools 或其他扩展占用调试器时如实返回 <code>DEBUGGER_CONFLICT</code>，不静默失败。</div>
+      </div>
+      <div class="card">
+        <span class="kicker">Acceptance</span>
+        <h3>验收清单（并入 README 测试节）</h3>
+        <ul class="check">
+          <li><strong>视口截图</strong>：文件存在，尺寸 = 视口 × DPR</li>
+          <li><strong>fullPage</strong>：长文档页整页高度正确</li>
+          <li><strong>元素截图</strong>：h1 / 订单卡片边界吻合</li>
+          <li><strong>抓包共存</strong>：截图后 network_list 仍可用，抓包不断</li>
+          <li><strong>DevTools 占用</strong>：明确 DEBUGGER_CONFLICT</li>
+          <li><strong>未授权标签</strong>：截图成功（读取类）</li>
+          <li><strong>jpeg quality</strong>：体积显著小于 png</li>
+          <li><strong>导航后旧 elementId</strong>：明确失效错误，不假装成功</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="note green">
+      <strong>已知边界（如实说明）：</strong>后台标签截图由 CDP 强制绘帧，通常可用；若遇空白 / 陈旧帧，如实报错并提示用户激活标签，不偷偷切换焦点。fullPage 对 sticky 顶栏、懒加载未触发区域存在固有限制（与业界工具一致）。跨域 iframe 与 Canvas 内容在合成器层面被覆盖，是相对 image_export 的增量收益。
+    </div>
+  </section>
+
+  <!-- ===== 02 命令盘点 ===== -->
+  <section id="survey">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">02 / SURVEY</div>
+        <h2>通用命令缺口盘点</h2>
+      </div>
+      <p class="section-note">对照 Chrome DevTools MCP（默认 6 类约 26–31 工具）与 Playwright MCP（core + 可选能力组）。排序按<strong>收益</strong>；授权与评审门槛如实列示，供你自行决策。</p>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <tr><th>#</th><th>能力</th><th>业界对应命令</th><th>Peek 现状</th><th>收益判断</th><th>门槛</th></tr>
+        <tr>
+          <td>1</td><td><strong>页面截图</strong></td>
+          <td><code>take_screenshot</code> / <code>browser_take_screenshot</code></td>
+          <td>无</td>
+          <td>本次诉求；视觉验证闭环，覆盖 Canvas / iframe</td>
+          <td><span class="tag read">读取 · 免授权</span></td>
+        </tr>
+        <tr>
+          <td>2</td><td><strong>JS 执行</strong></td>
+          <td><code>evaluate_script</code> / <code>browser_evaluate</code></td>
+          <td>无（PRD 定为 P1 再评审）</td>
+          <td>收益上限最高：任意读取 / 操作的万能兜底，下面一半能力都可由它拼装</td>
+          <td><span class="tag gate">安全评审</span></td>
+        </tr>
+        <tr>
+          <td>3</td><td><strong>结构化快照</strong></td>
+          <td><code>take_snapshot</code> / <code>browser_snapshot</code></td>
+          <td>dom_query + dom_read 需多次往返</td>
+          <td>一次调用拿全页语义地图 + 稳定元素引用，是业界 AI 操作页面的主入口，显著省往返</td>
+          <td><span class="tag read">读取 · 免授权</span></td>
+        </tr>
+        <tr>
+          <td>4</td><td><strong>导航到达</strong></td>
+          <td><code>navigate_page</code> / <code>browser_navigate</code> + history</td>
+          <td>仅 page_reload</td>
+          <td>AI 自主打开页面，「到达 → 操作 → 验证」闭环的起点；复用 reloadTab 的加载等待模式</td>
+          <td><span class="tag write">修改 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>5</td><td><strong>动作后等待</strong></td>
+          <td><code>wait_for</code> / <code>browser_wait_for</code></td>
+          <td>无，只能轮询 dom_query</td>
+          <td>等元素 / 文本 / 网络空闲出现，操作→验证闭环的稳定性关键；content 侧 MutationObserver + 超时</td>
+          <td><span class="tag read">读取 · 免授权</span></td>
+        </tr>
+        <tr>
+          <td>6</td><td><strong>控制台读取</strong></td>
+          <td><code>list_console_messages</code> / <code>get_console_message</code></td>
+          <td>无</td>
+          <td>与网络抓包对称的调试信号；Runtime / Log 域缓冲，复用抓包的会话生命周期与提示条预期</td>
+          <td><span class="tag write">开关 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>7</td><td><strong>输入补全</strong></td>
+          <td><code>hover</code> / <code>drag</code> / <code>press_key</code> / <code>select_option</code> / <code>fill_form</code></td>
+          <td>dom_action 仅 click / input / scroll</td>
+          <td>悬浮菜单、下拉、拖拽、快捷键场景；合成事件或 CDP Input 域（可信事件）二选一</td>
+          <td><span class="tag write">修改 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>8</td><td><strong>坐标输入</strong></td>
+          <td><code>click_at</code>（experimental）/ <code>browser_mouse_*_xy</code>（vision）</td>
+          <td>无</td>
+          <td>Canvas 编辑器类<strong>无 DOM 目标</strong>场景的唯一路径（你的迷你图形编辑器正好是靶场）；与截图配对成视觉操作闭环</td>
+          <td><span class="tag write">修改 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>9</td><td><strong>标签管理</strong></td>
+          <td><code>new_page</code> / <code>close_page</code> / <code>browser_tabs</code></td>
+          <td>仅 list / select（不切焦点）</td>
+          <td>多页流程编排；新建 / 关闭属修改类，激活焦点单独明示</td>
+          <td><span class="tag write">修改 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>10</td><td><strong>对话框 / 上传</strong></td>
+          <td><code>handle_dialog</code> / <code>upload_file</code></td>
+          <td>无</td>
+          <td>alert / confirm 阻塞与文件表单；CDP <code>Page.javascriptDialogOpening</code> / <code>DOM.setFileInputFiles</code></td>
+          <td><span class="tag write">修改 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>11</td><td><strong>设备模拟</strong></td>
+          <td><code>emulate</code> / <code>resize_page</code></td>
+          <td>无</td>
+          <td>移动视口 / DPR / UA / 弱网，H5 活动页多端回归贴合你的业务场景</td>
+          <td><span class="tag write">修改 · 需授权</span></td>
+        </tr>
+        <tr>
+          <td>12</td><td><strong>PDF 导出</strong></td>
+          <td><code>browser_pdf_save</code></td>
+          <td>无</td>
+          <td>页面存档 / 交付；<code>Page.printToPDF</code>，实现轻</td>
+          <td><span class="tag read">读取 · 免授权</span></td>
+        </tr>
+        <tr>
+          <td>13</td><td><strong>性能 / 审计</strong></td>
+          <td><code>performance_*</code> / <code>lighthouse_audit</code></td>
+          <td>无</td>
+          <td>trace 与评分报告；离当前「开发联调」定位较远，属重能力</td>
+          <td><span class="tag gate">定位取舍</span></td>
+        </tr>
+        <tr>
+          <td>14</td><td><strong>存储 / 网络 Mock</strong></td>
+          <td><code>browser_cookie_*</code> / <code>browser_route</code></td>
+          <td>无</td>
+          <td>Cookie / localStorage 读写涉敏感凭据，与 PRD 敏感边界冲突；Mock 可后议</td>
+          <td><span class="tag gate">边界外</span></td>
+        </tr>
+      </table>
+    </div>
+
+    <div class="note">
+      口径说明：「业界对应」指官方工具清单中开箱即用的命令；<code>evaluate_script</code> 可手工拼装其中多数能力，这正是它收益上限最高的原因。Peek 已有的差异化能力（双向源码定位、元素反向对话、抓包摘要缓存）不在本表——那是官方清单没有的部分，见《扩展方向》稿。
+    </div>
+
+    <h3 style="margin:26px 0 14px; font-size:20px; letter-spacing:-.02em;">推进节奏（按依赖与评审就绪度分批，排序本身按收益）</h3>
+    <div class="batch">
+      <div class="batch-num">A</div>
+      <div>
+        <h3>第一批 · 基础闭环（无评审依赖）</h3>
+        <p><code>page_screenshot</code> + <code>page_snapshot</code> + <code>page_navigate</code> + <code>page_wait_for</code> + <code>console_read</code></p>
+        <p>凑齐「自主到达 → 看懂页面 → 操作 → 等待 → 视觉/控制台验证」的最小完整闭环；也是溯源 / Diff / 录制三个工作流的共同地基。</p>
+      </div>
+    </div>
+    <div class="batch">
+      <div class="batch-num">B</div>
+      <div>
+        <h3>第二批 · 交互补全</h3>
+        <p>dom_action 扩展（hover / select / press_key / drag）+ 坐标输入 + 标签管理 + 对话框 / 上传</p>
+        <p>覆盖表单、悬浮层、Canvas 编辑器与多页流程；坐标输入建议与截图同批验收。</p>
+      </div>
+    </div>
+    <div class="batch">
+      <div class="batch-num">C</div>
+      <div>
+        <h3>评审项与重能力（就绪即可插队）</h3>
+        <p><code>page_evaluate</code>（收益第 2，安全评审通过即可提前，建议带授权 + 只读模式选项）· 设备模拟 · PDF · 性能 / 审计</p>
+        <p>存储读写维持边界外；网络 Mock 单独议。批次是就绪度安排，不是对收益的否决。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 03 落地约定 ===== -->
+  <section id="delivery">
+    <div class="section-head">
+      <div>
+        <div class="section-kicker">03 / DELIVERY</div>
+        <h2>落地约定与开放问题</h2>
+      </div>
+      <p class="section-note">确认方案后按 Git Worktree 流程开工；本稿阶段不动任何插件代码与业务代码。</p>
+    </div>
+
+    <div class="grid2">
+      <div class="card">
+        <span class="kicker">Conventions</span>
+        <h3>实施约定</h3>
+        <ul>
+          <li>Worktree 分支：<code>feature/page_screenshot</code>；后续命令各自 <code>feature/xxx_yyy</code>。</li>
+          <li>每个新命令走三层模板：protocol 联合类型 → background dispatch → <code>registerTool</code>；错误码沿用现有命名。</li>
+          <li>命名：工具 / 命令 snake_case，参数 camelCase，TS 枚举值 UPPER_SNAKE_CASE。</li>
+          <li>业务代码零侵入：playground 仅作验收靶场，不改适配器与示例源码。</li>
+          <li>README「1 对 1 测试清单」同步追加新命令条目。</li>
+        </ul>
+      </div>
+      <div class="card">
+        <span class="kicker">Open questions</span>
+        <h3>待你拍板的 4 个点</h3>
+        <ol>
+          <li><strong>截图返回形态</strong>：内联 image + 文件双轨（建议），还是默认只落盘给路径？</li>
+          <li><strong>fullPage 默认格式</strong>：png 保真，还是长图默认 jpeg 控体积？</li>
+          <li><strong>page_evaluate</strong>：是否启动安全评审？授权粒度按标签页还是按调用？</li>
+          <li><strong>page_snapshot 形态</strong>：a11y 树（业界主流、跨 iframe）还是 DOM 大纲（与现有 elementId 体系一致）？</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <div>核对来源（2026-11-27）：Chrome DevTools MCP 工具清单（DataCamp 教程 / npm 镜像 / mcp.so 收录）；Playwright MCP 官方文档
+      <span class="src">playwright.dev/mcp/introduction · playwright.dev/mcp/capabilities</span>。
+      源码核对：<span class="src">packages/protocol/src/index.ts · packages/extension/src/background.ts · packages/mcp-server/src/{tools,bridge,files,http}.ts</span>；
+      连接实测：browser_status / browser_list_tabs / page_get_info / dom_read / dom_query / page_get_html 全通。
+      关联文档：<a href="peek-web-扩展方向.html">peek-web-扩展方向.html</a> · <a href="PRD.md">PRD.md</a>
+    </div>
+    <div style="margin-top:10px;">Peek Web / PageBridge · 截图方案与命令扩展 · 方案讨论稿，不改插件代码</div>
+  </footer>
+
+</main>
+</body>
+</html>
