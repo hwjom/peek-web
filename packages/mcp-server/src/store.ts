@@ -182,6 +182,14 @@ export class UserMessageStore {
     return this.queue.length;
   }
 
+  /** 只读查看最近积压消息（不消费、不移除） */
+  peek(limit = 20): { pendingCount: number; recent: UserMessage[] } {
+    return {
+      pendingCount: this.queue.length,
+      recent: this.queue.slice(-limit),
+    };
+  }
+
   get waitingCount(): number {
     return this.waiters.length;
   }

@@ -848,6 +848,21 @@ export function registerTools(
   );
 
   server.registerTool(
+    'user_message_status',
+    {
+      description:
+        '只读查看用户消息队列积压情况（不消费消息）：返回待取走消息数与最近若干条消息摘要。用于确认是否有用户消息尚未被 wait_for_user_message 取走。',
+      inputSchema: {
+        limit: z.number().optional().describe('返回最近条数，默认 20'),
+      },
+    },
+    async ({ limit = 20 }) => {
+      const { pendingCount, recent } = messages.peek(limit);
+      return toMcp(ok({ pendingCount, recent }));
+    },
+  );
+
+  server.registerTool(
     'reply_to_user',
     {
       description:
