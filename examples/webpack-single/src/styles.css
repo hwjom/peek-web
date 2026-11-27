@@ -1,0 +1,17 @@
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, 'PingFang SC', sans-serif; background: #f5f6f8; color: #1f2329; }
+.page { max-width: 860px; margin: 0 auto; padding: 24px 16px; }
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.page-head h1 { font-size: 20px; }
+.counter { display: flex; align-items: center; gap: 10px; }
+.counter-value { min-width: 32px; text-align: center; font-size: 18px; font-weight: 600; }
+.btn { border: 1px solid #d0d3d9; background: #fff; border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 14px; }
+.btn:hover { border-color: #4c6ef5; color: #4c6ef5; }
+.btn-small { padding: 3px 10px; font-size: 12px; }
+.table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; margin-top: 16px; }
+.table th, .table td { text-align: left; padding: 10px 14px; border-bottom: 1px solid #eef0f3; font-size: 14px; }
+.table th { background: #fafbfc; color: #646a73; font-weight: 500; }
+.tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+.tag-done { background: #e6f7e6; color: #2ba471; }
+.tag-todo { background: #fff3e0; color: #d46b08; }
+.foot { color: #8f959e; font-size: 12px; margin-top: 12px; }

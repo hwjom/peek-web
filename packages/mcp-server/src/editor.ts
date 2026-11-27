@@ -73,12 +73,9 @@ const PRESETS: EditorPreset[] = [
       // JetBrains Toolbox 生成的 shell 启动器
       join(homedir(), 'Library/Application Support/JetBrains/Toolbox/scripts/webstorm'),
     ],
-    buildArgs: (file, line, column, projectRoot) => {
-      const at = ['--line', String(line), '--column', String(column)];
-      // 先传项目根目录：WebStorm 据此打开/聚焦该项目，再在该项目内打开文件；
-      // 只传文件时，文件不属于任何已打开项目会落进 LightEdit（无项目上下文）。
-      return projectRoot ? [projectRoot, file, ...at] : [...at, file];
-    },
+    // 项目根不并入本条命令：实测「目录+文件」一次传入时，WebStorm 会把文件所在目录（src）
+    // 误建成项目（出现 src/.idea）。项目打开由 launchEditor 先行单独执行，这里只传文件+行列。
+    buildArgs: (file, line, column) => ['--line', String(line), '--column', String(column), file],
   },
 ];
 
@@ -139,11 +136,37 @@ function quoteDisplay(s: string): string {
 }
 
 /**
+ * WebStorm 第一步：单独传项目根目录，打开/聚焦该项目。
+ * IDE 已在运行时启动器转发参数后很快退出；冷启动时进程驻留（它就是 IDE），
+ * 只能按固定延时等它就绪。返回后再发第二条「文件+行列」命令，文件即归属该项目。
+ */
+const PROJECT_EXIT_WAIT_MS = 3_000;
+const PROJECT_SETTLE_DELAY_MS = 500;
+const PROJECT_COLD_START_DELAY_MS = 8_000;
+
+function openProjectFirst(binary: string, projectRoot: string): Promise<void> {
+  return new Promise((resolve) => {
+    const child = spawn(binary, [projectRoot], { stdio: 'ignore' });
+    let done = false;
+    const finish = (delayMs: number): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      child.unref();
+      setTimeout(resolve, delayMs);
+    };
+    const timer = setTimeout(() => finish(PROJECT_COLD_START_DELAY_MS), PROJECT_EXIT_WAIT_MS);
+    child.on('exit', () => finish(PROJECT_SETTLE_DELAY_MS));
+    child.on('error', () => finish(0));
+  });
+}
+
+/**
  * 打开编辑器到指定行列。
  * 预设走 spawn（无 shell，路径含空格/特殊字符安全）；custom 沿用命令模板 + exec。
  * CLI 退出码 0 视为成功；超时仍在运行视为已拉起（部分 GUI 启动器不退出）。
  */
-export function launchEditor(opts: {
+export async function launchEditor(opts: {
   editor: EditorId;
   customCommand: string;
   absolutePath: string;
@@ -178,7 +201,10 @@ export function launchEditor(opts: {
   const preset = PRESETS.find((p) => p.id === opts.editor)!;
   const binary = resolveEditorBinary(preset.id);
   const args = preset.buildArgs(file, line, column, projectRoot);
-  const display = [binary ?? preset.cliNames[0], ...args.map(quoteDisplay)].join(' ');
+  const binName = binary ?? preset.cliNames[0];
+  const projectStep =
+    preset.id === 'webstorm' && projectRoot ? `${binName} ${quoteDisplay(projectRoot)} && ` : '';
+  const display = projectStep + [binName, ...args.map(quoteDisplay)].join(' ');
   if (!binary) {
     return Promise.resolve({
       launched: false,
@@ -189,6 +215,11 @@ export function launchEditor(opts: {
         `未找到 ${preset.label} 的可执行入口。请在编辑器里执行 "Shell Command: Install ... command in PATH"，` +
         '或改用 custom 自定义命令模板。',
     });
+  }
+
+  // WebStorm：先单独打开/聚焦项目，再发文件命令，避免文件被当成散文件（LightEdit/src 误建项目）
+  if (preset.id === 'webstorm' && projectRoot) {
+    await openProjectFirst(binary, projectRoot);
   }
 
   return new Promise((resolve) => {

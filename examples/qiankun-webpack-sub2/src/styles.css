@@ -1,0 +1,12 @@
+.inv-page { background: #fff; border-radius: 8px; padding: 16px; border: 1px solid #eef0f3; }
+.inv-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.inv-head h2 { font-size: 16px; margin: 0; }
+.inv-toggle { font-size: 12px; color: #646a73; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.inv-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+.inv-table th, .inv-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef0f3; font-size: 13px; }
+.inv-table th { color: #646a73; font-weight: 500; background: #fafbfc; }
+.col-qty { text-align: right; font-variant-numeric: tabular-nums; }
+.stock-tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+.stock-ok { background: #e6f7e6; color: #2ba471; }
+.stock-low { background: #fde2e2; color: #d83931; }
+.inv-foot { color: #8f959e; font-size: 12px; margin: 10px 0 0; }

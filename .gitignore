@@ -4,3 +4,4 @@ dist/
 .DS_Store
 .prd-latest.json
 .peek-artifacts/
+.idea/
