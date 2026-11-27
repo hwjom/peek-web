@@ -139,7 +139,7 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 
 分支 `feature_qiankun_locator`。启动：各目录 `pnpm dev`，基座页点「加载两个子应用」。
 工作区注册：`workspace_register` 分别注册各 appId（或已写入本地 `~/.peek-web/config.json`）。
-子应用-only 复现：访问 `http://localhost:7210/?subonly=1`（基座不装适配器、仅挂 sub1）。
+子应用-only / 三方场景复现：访问 `http://localhost:7210/?subonly=1`（基座不装适配器；sub1 为本方子应用，sub2 模拟别家团队未接入）。
 
 ## 8. 子应用-only 模式与 Webpack/Vite 双构建支持
 
@@ -172,7 +172,8 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 | 场景 | 入口 | 结果 |
 |---|---|---|
 | Webpack 单应用 | 7200 | wp-single EXACT CounterPage.jsx:39（门槛不破坏单应用） |
-| 子应用-only | 7210?subonly=1 | 仅 qkw-sub1 注册；基座元素 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx:52 |
+| 子应用-only（单挂本方子应用） | 7210?subonly=1 | 仅 qkw-sub1 注册；基座元素 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx:52 |
+| 三方（基座 + 外来子应用 + 本子应用） | 7210?subonly=1 | 基座不装、sub2 模拟外来未接入；仅 qkw-sub1 注册；基座与 sub2 元素均 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx |
 | Webpack 多应用 | 7210 | qkw-main / qkw-sub1 / qkw-sub2 各自路由 |
 | Vite 多应用 | 7100 | qk-main / qk-sub（OrderPage.tsx）各自路由 |
 | Vite 单应用独立 | 7101 | qk-sub EXACT OrderPage.tsx:59 |

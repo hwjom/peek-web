@@ -8,7 +8,6 @@ import { loadMicroApp } from 'qiankun';
 export function Shell() {
   const appsRef = useRef({ sub1: null, sub2: null });
   const [loaded, setLoaded] = useState(false);
-  const subOnly = new URLSearchParams(location.search).has('subonly');
 
   const mountSubs = () => {
     if (appsRef.current.sub1) return;
@@ -17,13 +16,12 @@ export function Shell() {
       entry: '//localhost:7211',
       container: '#sub1-container',
     });
-    if (!subOnly) {
-      appsRef.current.sub2 = loadMicroApp({
-        name: 'qkw-sub2',
-        entry: '//localhost:7212',
-        container: '#sub2-container',
-      });
-    }
+    // subonly 场景下 sub2 仍挂载，但模拟「别家团队、未接入适配器」的外来子应用
+    appsRef.current.sub2 = loadMicroApp({
+      name: 'qkw-sub2',
+      entry: '//localhost:7212',
+      container: '#sub2-container',
+    });
     setLoaded(true);
   };
 

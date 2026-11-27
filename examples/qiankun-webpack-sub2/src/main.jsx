@@ -3,9 +3,9 @@ import { installPeekReactAdapter } from '@peek/dev-adapter-react';
 import { InventoryPage } from './InventoryPage';
 import './styles.css';
 
-// 模块顶层安装：qiankun 加载入口脚本时执行（此时已在 ProxySandbox 内）。
-// 适配器内部锚定真实 window（document.defaultView），沙箱下同样生效。
-if (process.env.NODE_ENV !== 'production') {
+// ?subonly=1 模拟「别家团队、未接入适配器」的外来子应用：不安装适配器
+const SUB_ONLY = new URLSearchParams(location.search).has('subonly');
+if (process.env.NODE_ENV !== 'production' && !SUB_ONLY) {
   installPeekReactAdapter({ appId: 'qkw-sub2', rootDir: __PEEK_APP_ROOT__ });
 }
 
