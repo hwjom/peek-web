@@ -75,7 +75,8 @@ qiankun 把主/子应用挂在同一个 document。业务代码在子应用项�
 |------|------|
 | `packages/dev-adapter-react/src/index.ts` | 注册表、单监听器分发、归属路由、索引过滤、沙箱校验 |
 | `packages/protocol/src/index.ts` | probe 多应用可选字段（向后兼容） |
-| 扩展 / MCP 服务端 | 无（读取 probe 新字段处按需适配） |
+| `packages/mcp-server/src/editor.ts` | WebStorm 两步启动：先开项目根再定位文件（§5.2） |
+| 扩展 / MCP 服务端 | 定位归属链路无改动；编辑器启动参数随 editor.ts 调整 |
 | 业务代码 | 无新增契约；主/子应用各保留现有 install 一行 + vite 插件 |
 
 ## 5. 验收口径
@@ -85,14 +86,41 @@ qiankun 把主/子应用挂在同一个 document。业务代码在子应用项�
 3. 子应用卸载后原业务区无节点 → 如实 UNRESOLVED，不误报主应用。
 4. 源码→页面反查：子应用文件只命中子应用渲染的节点。
 5. 单应用 playground 回归：行为与现状一致。
-6. （条件允许）webpack 子应用或模拟 ProxySandbox 环境验证消息校验修复。
+6. webpack 子应用完整 ProxySandbox 环境验证消息校验修复（已通过，见 §5.1）。
 
 实测结果（vite useDevMode 形态）：1–5 全部通过。
 probe 返回双应用各自诊断（qk-main 17 条 / qk-sub 45 条）；子应用订单行 → qk-sub EXACT
 OrderPage.tsx:59；主应用按钮 → qk-main EXACT Shell.tsx:30；卸载后 OrderPage 反查
 NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为不变。
-第 6 项（完整 ProxySandbox）本轮未覆盖，vite useDevMode 跑真实 window 会掩盖该路径，
-留待 webpack 子应用环境补测。
+
+### 5.1 Webpack 完整 ProxySandbox 形态（第 6 项，已补测通过）
+
+测试工程：`examples/webpack-single`（7200）、`examples/qiankun-webpack-main`（7210）、
+`examples/qiankun-webpack-sub1`（7211，订单）、`examples/qiankun-webpack-sub2`（7212，库存）。
+子应用走 qiankun 默认 ProxySandbox（非 useDevMode），umd 输出；源码信息由
+`@babel/preset-react` 开发态 jsx-source 原生注入，`__PEEK_APP_ROOT__` 经 DefinePlugin 注入。
+
+实测结果：
+
+| 点击位置 | 归属 appId | 命中源码 | 级别 |
+|---|---|---|---|
+| 单应用任务行（7200） | wp-single | src/CounterPage.jsx:39:15 | EXACT |
+| 基座页头标题（7210） | qkw-main | src/Shell.jsx:37:9 | EXACT |
+| 订单表行（7211） | qkw-sub1 | src/OrderPage.jsx:52:15 | EXACT |
+| 库存表行（7212） | qkw-sub2 | src/InventoryPage.jsx:42:15 | EXACT |
+
+三应用同时注册：qkw-main 19 条 / qkw-sub1 45 条 / qkw-sub2 43 条；行号逐行与源码核对一致。
+完整 ProxySandbox 下注册表锚定真实 window、消息来源校验修复均生效。
+
+### 5.2 WebStorm 项目窗口打开修复
+
+现象：只传文件路径时，文件不属于任何已打开项目会落进 LightEdit；
+「项目根 + 文件」一次传入时，WebStorm 会把文件所在 src 目录误建为项目（出现 src/.idea）。
+
+修复（`packages/mcp-server/src/editor.ts`）：WebStorm 改为两步启动——
+先单独 `webstorm <项目根>` 打开/聚焦项目，再发 `webstorm --line N --column C <文件>`。
+实测点击 sub1 元素，WebStorm 打开的是 qiankun-webpack-sub1 项目窗口（非 src 裸目录）。
+冷启动（IDE 完全未运行）项目加载有 8 秒等待，竞态留待真机复验。
 
 ## 6. 风险与边界
 
@@ -103,6 +131,9 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 
 ## 7. 测试工程
 
-`examples/qiankun-main`（7100，基座）/ `examples/qiankun-sub`（7101，订单业务），
-分支 `feature_qiankun_locator`。启动：两目录各 `pnpm dev`，访问 7100 点「加载订单子应用」。
-工作区注册：`workspace_register` 分别注册 qk-main / qk-sub。
+- `examples/qiankun-main`（7100，基座）/ `examples/qiankun-sub`（7101，订单业务）：vite useDevMode 形态。
+- `examples/webpack-single`（7200）：Webpack 单应用。
+- `examples/qiankun-webpack-main`（7210）/ `qiankun-webpack-sub1`（7211，订单）/ `qiankun-webpack-sub2`（7212，库存）：Webpack 完整 ProxySandbox 形态。
+
+分支 `feature_qiankun_locator`。启动：各目录 `pnpm dev`，基座页点「加载两个子应用」。
+工作区注册：`workspace_register` 分别注册各 appId（或已写入本地 `~/.peek-web/config.json`）。
