@@ -67,6 +67,27 @@ AI 内部会走：`browser_list_tabs` 找到 tabId → `browser_select_tab` → 
 
 AI 会先 `dom_query` 拿元素引用再 `dom_action`。页面一旦跳转或刷新，旧元素引用失效，它需要重新查询——这是正常流程不是 bug。
 
+## 场景五：定位源码并打开编辑器
+
+前提：页面是开发构建且接入了定位适配器（`installPeekReactAdapter({ appId })`），并注册过工作区：
+
+> 用 peek-web 注册工作区：appId 是 my-app，根目录 /path/to/project
+
+之后两种用法：
+
+- **手动**：扩展弹窗点「选取元素」→ 页面上点目标元素 → 浮层里点「在编辑器中打开」，直接跳到对应源码行。用哪个编辑器在弹窗下拉里选（VS Code / Cursor / Qoder / Trae / WebStorm，自动探测本机安装；也可在 config.json 用 editorCommand 自定义命令模板）。
+- **对话**：
+
+> 定位「XXX」页面上选择器 .order-row 对应的源码，并在编辑器里打开
+
+> 我刚在页面上选取了一个元素，帮我在 WebStorm 里打开它的源码
+
+要点：
+
+- 编辑器预设找不到 CLI 时会明确报错；VS Code 系可在编辑器命令面板执行 "Shell Command: Install ... command in PATH"，WebStorm 建议通过 Toolbox 生成 shell 启动器
+- `editor_set` 可查询/切换编辑器；`source_open_editor` 支持直接按 appId+filePath+行列打开
+- 文件路径按已注册工作区解析；报 WORKSPACE_NOT_FOUND 就先注册工作区
+
 ## 常见报错怎么回
 
 | AI 报错 | 你该做什么 |

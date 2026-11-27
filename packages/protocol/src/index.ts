@@ -141,6 +141,49 @@ export const LOCATOR_MSG_RES = '__peekLocatorRes';
 export const LOCATOR_TARGET_ATTR = 'data-peek-loc-target';
 export const LOCATOR_MARK_ATTR = 'data-peek-loc-mark';
 
+// ---------------- 编辑器打开 ----------------
+
+/** 内置编辑器预设；custom 走 config.editorCommand 命令模板 */
+export type EditorId = 'vscode' | 'cursor' | 'qoder' | 'trae' | 'webstorm' | 'custom';
+
+export const EDITOR_IDS: EditorId[] = ['vscode', 'cursor', 'qoder', 'trae', 'webstorm', 'custom'];
+
+export interface EditorPresetInfo {
+  id: EditorId;
+  label: string;
+  /** 本机是否探测到可执行入口（custom 恒为 true，命令由用户自负） */
+  available: boolean;
+  resolvedPath: string | null;
+}
+
+export interface OpenEditorResult {
+  launched: boolean;
+  editor: EditorId;
+  /** 实际执行的命令（展示/排查用） */
+  command: string;
+  absolutePath: string | null;
+  error: string | null;
+}
+
+/** 扩展 -> 服务的 RPC 请求（打开编辑器、编辑器配置） */
+export type ExtensionRequest = 'open_editor' | 'editor_info' | 'editor_select';
+
+export interface RequestMsg {
+  kind: 'request';
+  id: string;
+  request: ExtensionRequest;
+  params: Record<string, unknown>;
+}
+
+/** 服务 -> 扩展：RPC 应答 */
+export interface RequestResultMsg {
+  kind: 'request-result';
+  id: string;
+  ok: boolean;
+  data?: unknown;
+  error?: ToolError;
+}
+
 export type ImageSource = 'dom' | 'network';
 
 export interface ImageItem {
@@ -224,6 +267,8 @@ export type BridgeMessage =
   | CommandMsg
   | ResultMsg
   | EventMsg
+  | RequestMsg
+  | RequestResultMsg
   | PingMsg
   | PongMsg;
 

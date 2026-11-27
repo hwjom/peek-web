@@ -12,6 +12,7 @@
     .dot.connecting { background: #d4a72c; }
     label { display: block; margin: 8px 0 2px; color: #555; }
     input { width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 12px; }
+    select { width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 12px; background: #fff; }
     button { width: 100%; margin-top: 8px; padding: 7px 0; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; font-size: 13px; }
     button.primary { background: #1f6feb; border-color: #1f6feb; color: #fff; }
     button:hover { filter: brightness(0.96); }
@@ -29,6 +30,10 @@
 
   <button id="authorize">授权当前标签页（允许操作/抓包）</button>
   <button id="pick">选取元素 → 定位源码（Esc 取消）</button>
+
+  <label for="editor">打开源码的编辑器</label>
+  <select id="editor"><option>检测中…</option></select>
+
   <button id="disconnect">断开连接（不再自动重连）</button>
 
   <div class="meta" id="meta"></div>

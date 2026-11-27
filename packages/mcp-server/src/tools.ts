@@ -1,7 +1,6 @@
 import { z } from 'zod';
-import { exec } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {
   ElementSourceInfo,
@@ -10,12 +9,13 @@ import type {
   SourceLocation,
   ToolResult,
 } from '@peek/protocol';
-import { maskHeaders } from '@peek/protocol';
+import { EDITOR_IDS, maskHeaders } from '@peek/protocol';
 import type { Bridge } from './bridge.js';
 import type { CaptureStore, NetworkFilters } from './store.js';
 import { exportImages, saveArtifact } from './files.js';
 import type { PeekConfig } from './config.js';
 import { saveConfig } from './config.js';
+import { detectEditors, launchEditor, resolveWorkspacePath } from './editor.js';
 
 const DEFAULT_HTML_CHARS = 50_000;
 const DEFAULT_BODY_CHARS = 30_000;
@@ -540,48 +540,22 @@ export function registerTools(
 
   // ---------- 双向源码定位 ----------
 
-  /** 把适配器返回的相对路径解析到已注册工作区；未注册时返回 null 并给出警告 */
   function resolveWorkspace(
     appId: string | null,
     filePath: string,
   ): { absolutePath: string | null; workspaceRoot: string | null; warning: string | null } {
-    if (!appId) {
-      return { absolutePath: null, workspaceRoot: null, warning: '适配器未声明 appId，无法解析工作区' };
-    }
-    const root = config.workspaces[appId];
-    if (!root) {
-      return {
-        absolutePath: null,
-        workspaceRoot: null,
-        warning: `工作区 ${appId} 未注册，先调用 workspace_register { appId: "${appId}", rootDir: 项目根目录 }`,
-      };
-    }
-    const abs = join(root, filePath);
-    if (!existsSync(abs)) {
-      return {
-        absolutePath: abs,
-        workspaceRoot: root,
-        warning: `文件不存在于工作区: ${abs}（代码可能已改动，行号或有漂移）`,
-      };
-    }
-    return { absolutePath: abs, workspaceRoot: root, warning: null };
+    return resolveWorkspacePath(config, appId, filePath);
   }
 
-  function launchEditor(
+  function openInEditor(
     absolutePath: string, line: number, column: number | null,
-  ): Promise<{ launched: boolean; command: string; error: string | null }> {
-    const command = config.editorCommand
-      .replaceAll('{file}', absolutePath)
-      .replaceAll('{line}', String(line))
-      .replaceAll('{column}', String(column ?? 1));
-    return new Promise((resolve) => {
-      exec(command, { timeout: 10_000 }, (error) => {
-        resolve({
-          launched: !error,
-          command,
-          error: error ? error.message : null,
-        });
-      });
+  ) {
+    return launchEditor({
+      editor: config.editor,
+      customCommand: config.editorCommand,
+      absolutePath,
+      line,
+      column,
     });
   }
 
@@ -611,10 +585,93 @@ export function registerTools(
   server.registerTool(
     'workspace_list',
     {
-      description: '列出已注册的工作区（appId -> 根目录）与编辑器打开命令模板',
+      description: '列出已注册的工作区（appId -> 根目录）、当前编辑器与各编辑器在本机的可用性',
       inputSchema: {},
     },
-    async () => toMcp(ok({ workspaces: config.workspaces, editorCommand: config.editorCommand })),
+    async () => toMcp(ok({
+      workspaces: config.workspaces,
+      editor: config.editor,
+      editors: detectEditors(),
+      editorCommand: config.editorCommand,
+    })),
+  );
+
+  server.registerTool(
+    'editor_set',
+    {
+      description:
+        '查看/切换本机打开源码用的编辑器。内置预设：vscode、cursor、qoder、trae、webstorm（自动探测 CLI 与应用包路径）；' +
+        'custom 使用 editorCommand 命令模板（占位符 {file} {line} {column}）。不传 editor 时仅返回当前配置与可用性。',
+      inputSchema: {
+        editor: z.enum(EDITOR_IDS as [string, ...string[]]).optional()
+          .describe('目标编辑器预设；缺省仅查询'),
+        editorCommand: z.string().optional()
+          .describe('自定义命令模板，仅 editor=custom 时需要，如 \'my-ide --goto "{file}:{line}:{column}"\''),
+      },
+    },
+    async ({ editor, editorCommand }) => {
+      if (editor !== undefined) {
+        config.editor = editor as PeekConfig['editor'];
+        if (editorCommand !== undefined) config.editorCommand = editorCommand;
+        if (config.editor === 'custom' && !config.editorCommand.trim()) {
+          return toMcp(fail('INVALID_ARGUMENT', 'editor=custom 需要非空的 editorCommand 模板'));
+        }
+        saveConfig(config);
+      }
+      return toMcp(ok({
+        editor: config.editor,
+        editors: detectEditors(),
+        editorCommand: config.editorCommand,
+      }));
+    },
+  );
+
+  server.registerTool(
+    'source_open_editor',
+    {
+      description:
+        '在本机编辑器打开源码位置。给 appId+filePath(+line/column) 时按路径打开；' +
+        '只给 tabId 时打开该标签页最近一次页面选取（source_pick_start / 扩展弹窗选取）的定位结果。',
+      inputSchema: {
+        tabId: z.number().optional().describe('缺省时使用最近一次选取所在标签页'),
+        appId: z.string().optional().describe('与 filePath 搭配使用；缺省尝试取最近选取的 appId'),
+        filePath: z.string().optional().describe('项目相对路径，如 src/components/StatusTag.tsx'),
+        line: z.number().optional().describe('1 起始行号，默认 1'),
+        column: z.number().optional().describe('1 起始列号，默认 1'),
+      },
+    },
+    async ({ tabId, appId, filePath, line, column }) => {
+      let targetAppId = appId ?? null;
+      let targetFile = filePath ?? null;
+      let targetLine = line ?? 1;
+      let targetColumn = column ?? null;
+      if (!targetFile) {
+        const t = resolveTab(tabId);
+        const pick = t !== null ? store.lastPicks.get(t) : undefined;
+        if (!pick?.info?.primary) {
+          return toMcp(fail(
+            'INVALID_ARGUMENT',
+            '未提供 filePath，且该标签页没有可用的选取结果。先页面选取，或显式传 appId+filePath。',
+          ));
+        }
+        targetAppId = targetAppId ?? pick.info.appId;
+        targetFile = pick.info.primary.filePath;
+        targetLine = line ?? pick.info.primary.line;
+        targetColumn = column ?? pick.info.primary.column;
+      }
+      const ws = resolveWorkspace(targetAppId, targetFile);
+      if (!ws.absolutePath || !ws.workspaceRoot) {
+        return toMcp(fail('WORKSPACE_NOT_FOUND', ws.warning ?? '工作区未注册，无法打开编辑器'));
+      }
+      if (!existsSync(ws.absolutePath)) {
+        return toMcp(fail('INVALID_ARGUMENT', ws.warning ?? `文件不存在: ${ws.absolutePath}`));
+      }
+      const editor = await openInEditor(ws.absolutePath, targetLine, targetColumn);
+      if (!editor.launched) {
+        return toMcp(fail('EDITOR_LAUNCH_FAILED', editor.error ?? '编辑器启动失败'));
+      }
+      return toMcp(ok({ editor, absolutePath: editor.absolutePath }));
+    },
   );
 
   server.registerTool(
@@ -654,14 +711,14 @@ export function registerTools(
       }
       const ws = resolveWorkspace(info.appId, info.primary.filePath);
       if (ws.warning) warnings.push(ws.warning);
-      let editor: { launched: boolean; command: string; error: string | null } | null = null;
+      let editor: Awaited<ReturnType<typeof openInEditor>> | null = null;
       if (openEditor) {
         if (!ws.absolutePath || !ws.workspaceRoot) {
           return toMcp(fail('WORKSPACE_NOT_FOUND', ws.warning ?? '工作区未注册，无法打开编辑器'));
         }
-        editor = await launchEditor(ws.absolutePath, info.primary.line, info.primary.column);
+        editor = await openInEditor(ws.absolutePath, info.primary.line, info.primary.column);
         if (!editor.launched) {
-          warnings.push(`编辑器打开失败: ${editor.error}（可在 config.json 调整 editorCommand）`);
+          warnings.push(`编辑器打开失败: ${editor.error}（可用 editor_set 切换编辑器或调整自定义命令）`);
         }
       }
       return toMcp(ok(
