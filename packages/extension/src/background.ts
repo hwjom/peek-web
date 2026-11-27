@@ -211,6 +211,22 @@ async function requireAuthorized(tabId: number): Promise<ToolError | null> {
   };
 }
 
+// 授权态变化 → 通知对应标签页的内容脚本显隐 Dock（覆盖 popup 开关 / ⌥A / 清除重置等所有入口）
+async function notifyAuthState(tabId: number, authorized: boolean): Promise<void> {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: 'auth_state', payload: { authorized } });
+  } catch {
+    // 内容脚本未注入或页面受限：忽略
+  }
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes.authorizedTabs) return;
+  const old = (changes.authorizedTabs.oldValue as number[] | undefined) ?? [];
+  const next = (changes.authorizedTabs.newValue as number[] | undefined) ?? [];
+  for (const id of next) if (!old.includes(id)) void notifyAuthState(id, true);
+  for (const id of old) if (!next.includes(id)) void notifyAuthState(id, false);
+});
+
 // ---------------- 内容脚本 ----------------
 
 async function sendToContent(tabId: number, req: Record<string, unknown>): Promise<ContentResponse> {
@@ -566,6 +582,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const sent = sendEvent('user-message', { tabId, ...(m.payload as Record<string, unknown>) });
     sendResponse(sent ? { ok: true } : { ok: false, message: '本地 MCP 服务未连接（见扩展弹窗）' });
     return false;
+  }
+  // 内容脚本：查询本标签页授权态（决定 Dock 是否显示）
+  if (m.type === 'content-auth-state') {
+    const tabId = sender.tab?.id;
+    void getAuthorizedTabs().then((tabs) => {
+      sendResponse({ ok: true, authorized: tabId !== undefined && tabs.includes(tabId) });
+    });
+    return true;
   }
   // 内容脚本：⌥A 切换当前标签页授权
   if (m.type === 'content-auth-toggle') {

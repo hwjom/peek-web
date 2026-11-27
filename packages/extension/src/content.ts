@@ -48,6 +48,11 @@ function init(): void {
       (p.clientMsgIds ?? []).forEach((id) => setMsgStatus(id, 'received'));
       return false;
     }
+    if (r?.type === 'auth_state') {
+      dockAuthorized = Boolean((r.payload as { authorized?: boolean })?.authorized);
+      applyDockAuth();
+      return false;
+    }
     handle(r)
       .then(sendResponse)
       .catch((e) => sendResponse(err('INTERNAL_ERROR', e instanceof Error ? e.message : String(e))));
@@ -1642,6 +1647,15 @@ function init(): void {
   let dockPreview = false;
   let dock: HTMLDivElement | null = null;
   let dockEdge: HTMLDivElement | null = null;
+  // Dock 仅在本标签页已授权（Popup 开关 / ⌥A）时显示
+  let dockAuthorized = false;
+
+  function applyDockAuth(): void {
+    if (dockAuthorized && !dock) createDock();
+    if (dock) dock.style.display = dockAuthorized ? '' : 'none';
+    if (dockEdge && !dockAuthorized) dockEdge.style.display = 'none';
+    if (dock && dockAuthorized) dockTransform();
+  }
   let dockSaveTimer: ReturnType<typeof setTimeout> | null = null;
   const HIDE_ARROW: Record<DockState['edge'], string> = { bottom: '˅', top: '˄', left: '‹', right: '›' };
 
@@ -1670,7 +1684,7 @@ function init(): void {
     dock.style.transform = t;
     dock.style.pointerEvents = stowed ? 'none' : 'auto';
     // 光条在预览期间保持可见，作为鼠标锚点，避免触发区消失导致闪收
-    if (dockEdge) dockEdge.style.display = dockState.hidden ? 'block' : 'none';
+    if (dockEdge) dockEdge.style.display = dockAuthorized && dockState.hidden ? 'block' : 'none';
   }
 
   let dockStowTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1749,6 +1763,7 @@ function init(): void {
     dock = makeEl('div', '', root) as HTMLDivElement;
     dock.id = 'pk-dock';
     dock.style.pointerEvents = 'auto';
+    dock.style.display = dockAuthorized ? '' : 'none';
 
     // 隐藏态的独立发光边条（悬停浮出预览，点击恢复）
     dockEdge = makeEl('div', '', root) as HTMLDivElement;
@@ -1899,5 +1914,9 @@ function init(): void {
   // ---------------- 启动 ----------------
 
   injectStyles();
-  createDock();
+  // Dock 显隐跟随本标签页授权态；未授权页面不创建可见 Dock
+  void chrome.runtime.sendMessage({ type: 'content-auth-state' }).then((r: any) => {
+    dockAuthorized = Boolean(r?.authorized);
+    applyDockAuth();
+  }).catch(() => {});
 }
