@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Peek Web 双向源码定位设计：页面到源码、源码到页面，以及 qiankun 微前端多项目扩展方案。">
+  <title>Peek Web · 双向源码定位设计</title>
+  <style>
+    :root {
+      --ink: #17211d;
+      --muted: #68746e;
+      --paper: #f5f5f0;
+      --card: #ffffff;
+      --line: #dce2db;
+      --green: #196b4e;
+      --lime: #c9f36b;
+      --cyan: #8ee1e7;
+      --violet: #c1b2ff;
+      --orange: #ffbc76;
+      --red: #cc5b4d;
+      --mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+      --sans: Inter, "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0; color: var(--ink); font-family: var(--sans); line-height: 1.72;
+      background:
+        radial-gradient(circle at 85% 3%, rgba(193,178,255,.19), transparent 28%),
+        linear-gradient(rgba(23,33,29,.032) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(23,33,29,.032) 1px, transparent 1px), var(--paper);
+      background-size: auto, 32px 32px, 32px 32px, auto;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; }
+    .shell { width: min(1140px, calc(100% - 40px)); margin: 0 auto; }
+    .topbar {
+      position: sticky; top: 0; z-index: 30; border-bottom: 1px solid rgba(220,226,219,.9);
+      background: rgba(245,245,240,.88); backdrop-filter: blur(16px);
+    }
+    .topbar-inner { min-height: 64px; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 820; letter-spacing: -.02em; }
+    .brand-mark { width: 29px; height: 29px; display: grid; place-items: center; border-radius: 8px; background: var(--ink); color: var(--violet); font: 700 13px var(--mono); }
+    .nav { display: flex; gap: 4px; }
+    .nav a { padding: 7px 10px; border-radius: 999px; text-decoration: none; color: var(--muted); font-size: 12px; font-weight: 650; transition: .2s; }
+    .nav a:hover, .nav a.active { background: #e6e9e2; color: var(--ink); }
+
+    .hero { padding: 74px 0 42px; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 9px; color: var(--green); font: 700 11px var(--mono); letter-spacing: .09em; }
+    .eyebrow::before { content: ""; width: 24px; height: 2px; background: currentColor; }
+    h1 { margin: 18px 0 24px; max-width: 970px; font-size: clamp(39px, 6.2vw, 70px); line-height: 1.09; letter-spacing: -.056em; font-weight: 850; }
+    .mark { position: relative; z-index: 0; white-space: nowrap; }
+    .mark::after { content: ""; position: absolute; z-index: -1; left: -4px; right: -7px; bottom: 3px; height: .32em; background: var(--violet); transform: rotate(-1deg); }
+    .hero-copy { max-width: 800px; margin: 0; color: var(--muted); font-size: 17px; }
+    .hero-copy strong { color: var(--ink); }
+    .hero-tags { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 27px; }
+    .tag { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255,255,255,.68); color: var(--muted); font-size: 12px; font-weight: 650; }
+    .tag i { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+
+    .verdict {
+      display: grid; grid-template-columns: 1.25fr 1fr; gap: 0; overflow: hidden;
+      margin: 14px 0 62px; border-radius: 21px; background: var(--ink); color: #fff;
+    }
+    .verdict-main { padding: 29px 32px; }
+    .verdict-label { color: #aebbb3; font: 700 10px var(--mono); letter-spacing: .1em; }
+    .verdict-main h2 { margin: 8px 0 9px; font-size: 25px; line-height: 1.4; letter-spacing: -.03em; }
+    .verdict-main p { margin: 0; color: #b9c6be; font-size: 13px; }
+    .verdict-side { padding: 29px 30px; background: #22332b; border-left: 1px solid #3b4b42; }
+    .verdict-side strong { display: block; color: var(--lime); font-size: 13px; margin-bottom: 8px; }
+    .verdict-side p { margin: 0; color: #c1cec5; font-size: 13px; }
+
+    .section { scroll-margin-top: 86px; margin-bottom: 58px; }
+    .section-heading { display: flex; justify-content: space-between; align-items: end; gap: 20px; margin-bottom: 22px; }
+    .kicker { color: var(--green); font: 700 11px var(--mono); letter-spacing: .07em; }
+    h2.section-title { margin: 5px 0 0; font-size: clamp(27px, 4vw, 39px); line-height: 1.2; letter-spacing: -.04em; }
+    .section-intro { max-width: 430px; margin: 0; color: var(--muted); font-size: 13px; text-align: right; }
+
+    .architecture { display: grid; grid-template-columns: 1fr 54px 1fr 54px 1fr; align-items: stretch; gap: 8px; }
+    .arch-node { padding: 23px 22px; border: 1px solid var(--line); border-radius: 17px; background: rgba(255,255,255,.78); }
+    .arch-node.center { background: #ece8ff; border-color: #d4c9fa; }
+    .arch-icon { width: 33px; height: 33px; display: grid; place-items: center; border-radius: 9px; background: var(--ink); color: #fff; font: 700 12px var(--mono); }
+    .arch-node h3 { margin: 13px 0 7px; font-size: 16px; }
+    .arch-node p { margin: 0; color: var(--muted); font-size: 12px; }
+    .arch-arrow { display: grid; place-items: center; color: #87968c; font-size: 23px; }
+    .shared-index {
+      display: flex; align-items: center; justify-content: center; gap: 12px; margin: 18px auto 0; padding: 12px 18px;
+      max-width: 630px; border: 1px dashed #a8b4ab; border-radius: 12px; background: #eef0ea; text-align: center; font-size: 12px; color: var(--muted);
+    }
+    .shared-index code, code.inline { padding: 2px 5px; border-radius: 4px; background: #e7ebe4; color: var(--ink); font: .92em var(--mono); }
+
+    .direction { overflow: hidden; border: 1px solid var(--line); border-radius: 23px; background: var(--card); box-shadow: 0 14px 40px rgba(23,33,29,.04); }
+    .direction + .direction { margin-top: 26px; }
+    .direction-head { display: grid; grid-template-columns: 1fr 230px; gap: 24px; padding: 29px 32px 25px; }
+    .direction-no { color: var(--muted); font: 700 11px var(--mono); }
+    .direction h3 { margin: 7px 0 9px; font-size: 27px; line-height: 1.3; letter-spacing: -.035em; }
+    .direction-head p { margin: 0; font-size: 14px; }
+    .direction-head p strong { background: linear-gradient(transparent 62%, var(--accent) 62%); }
+    .outcome { align-self: start; padding: 15px 17px; border-radius: 13px; background: color-mix(in srgb, var(--accent) 32%, white); }
+    .outcome span { display: block; color: var(--muted); font: 700 10px var(--mono); }
+    .outcome strong { display: block; margin-top: 5px; font-size: 13px; line-height: 1.55; }
+    .direction-body { display: grid; grid-template-columns: 1.52fr 1fr; border-top: 1px solid var(--line); }
+    .diagram-box { min-width: 0; padding: 24px 28px 27px; }
+    .diagram-caption { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 14px; font-size: 12px; font-weight: 750; }
+    .diagram-caption span { color: var(--muted); font: 10px var(--mono); }
+    .diagram { display: block; width: 100%; height: auto; }
+    .diagram text { font-family: var(--sans); }
+    .diagram .mono { font-family: var(--mono); }
+    .details { padding: 24px 27px; border-left: 1px solid var(--line); background: #fafbf8; }
+    .detail + .detail { margin-top: 19px; }
+    .detail-label { margin-bottom: 5px; color: var(--green); font-size: 11px; font-weight: 800; }
+    .detail p { margin: 0; color: #526159; font-size: 12px; }
+    .detail code { padding: 1px 4px; border-radius: 4px; background: #e8ece5; color: var(--ink); font: .92em var(--mono); }
+
+    .truth-strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 18px; }
+    .truth { padding: 17px 18px; border: 1px solid var(--line); border-radius: 14px; background: rgba(255,255,255,.7); }
+    .truth b { display: block; margin-bottom: 5px; font: 750 11px var(--mono); }
+    .truth p { margin: 0; color: var(--muted); font-size: 11px; }
+    .truth.exact b { color: var(--green); }
+    .truth.component b { color: #6750ae; }
+    .truth.multiple b { color: #9a5d23; }
+    .truth.none b { color: var(--red); }
+
+    .micro { overflow: hidden; border-radius: 23px; background: var(--ink); color: #fff; }
+    .micro-head { display: grid; grid-template-columns: 1fr 390px; gap: 30px; padding: 31px 33px 24px; }
+    .micro .kicker { color: var(--violet); }
+    .micro h3 { margin: 7px 0 10px; font-size: 28px; line-height: 1.3; letter-spacing: -.035em; }
+    .micro-head p { margin: 0; color: #b8c5bc; font-size: 13px; }
+    .key-box { align-self: center; padding: 16px 18px; border: 1px solid #46574d; border-radius: 12px; background: #213229; }
+    .key-box span { display: block; color: #9daf9f; font: 10px var(--mono); }
+    .key-box code { display: block; margin-top: 6px; color: var(--lime); font: 12px var(--mono); }
+    .micro-diagram { padding: 0 28px 8px; }
+    .micro-rules { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; margin-top: 18px; background: #405047; border-top: 1px solid #405047; }
+    .micro-rule { padding: 21px 22px 23px; background: #1d2b24; }
+    .micro-rule b { display: block; color: var(--cyan); font-size: 12px; margin-bottom: 7px; }
+    .micro-rule p { margin: 0; color: #b2c0b6; font-size: 11px; }
+
+    .usage { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+    .usage-card { padding: 24px 25px; border: 1px solid var(--line); border-radius: 17px; background: #fff; }
+    .usage-card h3 { margin: 0 0 11px; font-size: 16px; }
+    .usage-card ol { margin: 0; padding-left: 19px; color: var(--muted); font-size: 12px; }
+    .usage-card li + li { margin-top: 7px; }
+    .usage-card strong { color: var(--ink); }
+
+    .phase-list { display: grid; grid-template-columns: 1fr 42px 1fr 42px 1fr; align-items: center; gap: 8px; }
+    .phase { min-height: 190px; padding: 23px 23px; border: 1px solid var(--line); border-radius: 17px; background: #fff; }
+    .phase.first { background: #eff8d9; border-color: #d2e5a9; }
+    .phase-no { color: var(--green); font: 700 10px var(--mono); }
+    .phase h3 { margin: 9px 0 9px; font-size: 17px; line-height: 1.45; }
+    .phase p { margin: 0; color: var(--muted); font-size: 12px; }
+    .phase-arrow { text-align: center; color: #8b998f; font-size: 22px; }
+
+    .acceptance { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; padding: 25px 27px; border: 1px solid var(--line); border-radius: 18px; background: rgba(255,255,255,.72); }
+    .check { display: flex; gap: 10px; align-items: flex-start; color: #526159; font-size: 12px; }
+    .check::before { content: "✓"; flex: 0 0 auto; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 2px; border-radius: 50%; background: #e0efd0; color: var(--green); font-weight: 800; }
+
+    .notes { display: grid; grid-template-columns: 180px 1fr; gap: 26px; padding: 30px 0 42px; border-top: 1px solid var(--line); }
+    .notes h2 { margin: 0; font-size: 19px; letter-spacing: -.025em; }
+    .notes p { margin: 0 0 12px; color: var(--muted); font-size: 12px; }
+    .notes ul { margin: 12px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+    .notes li + li { margin-top: 7px; }
+    .notes a { color: var(--green); text-underline-offset: 3px; }
+    footer { display: flex; justify-content: space-between; gap: 20px; padding: 20px 0 34px; border-top: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+
+    @media (max-width: 880px) {
+      .nav { display: none; }
+      .hero { padding-top: 52px; }
+      .verdict, .direction-head, .direction-body, .micro-head { grid-template-columns: 1fr; }
+      .verdict-side { border-left: 0; border-top: 1px solid #3b4b42; }
+      .section-heading { display: block; }
+      .section-intro { margin-top: 10px; text-align: left; }
+      .architecture { grid-template-columns: 1fr; }
+      .arch-arrow { transform: rotate(90deg); height: 28px; }
+      .details { border-left: 0; border-top: 1px solid var(--line); }
+      .outcome { max-width: 340px; }
+      .truth-strip, .micro-rules { grid-template-columns: 1fr 1fr; }
+      .phase-list { grid-template-columns: 1fr; }
+      .phase { min-height: 0; }
+      .phase-arrow { transform: rotate(90deg); height: 24px; }
+    }
+    @media (max-width: 560px) {
+      .shell { width: min(100% - 24px, 1140px); }
+      h1 { font-size: 40px; }
+      .hero-copy { font-size: 15px; }
+      .verdict-main, .verdict-side, .direction-head, .diagram-box, .details, .micro-head { padding-left: 20px; padding-right: 20px; }
+      .truth-strip, .micro-rules, .usage, .acceptance { grid-template-columns: 1fr; }
+      .micro-diagram { padding-left: 10px; padding-right: 10px; }
+      .notes { grid-template-columns: 1fr; gap: 12px; }
+      footer { display: block; }
+    }
+    @media print {
+      .topbar { display: none; }
+      body { background: #fff; }
+      .hero { padding-top: 28px; }
+      .direction, .micro, .phase-list { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="shell topbar-inner">
+      <div class="brand"><span class="brand-mark">P/</span> Peek Web · 双向源码定位</div>
+      <nav class="nav" aria-label="文档导航">
+        <a href="#core">核心设计</a>
+        <a href="#bidirectional">双向定位</a>
+        <a href="#qiankun">qiankun 扩展</a>
+        <a href="#phases">实施顺序</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <div class="eyebrow">DESIGN PROPOSAL · 2026.11.27</div>
+      <h1>不只让 AI 给答案，<br>还要能<span class="mark">双向核对证据</span>。</h1>
+      <p class="hero-copy">
+        页面上看到异常，可以直达产生它的源码；代码里选中一段，可以反向框出它实际渲染的节点。<strong>定位结果必须带证据等级，无法确定时明确说不知道</strong>，而不是让 AI 猜一个看似合理的文件。
+      </p>
+      <div class="hero-tags">
+        <span class="tag"><i></i> 第一阶段：单应用双向定位</span>
+        <span class="tag">后续扩展：qiankun 多项目</span>
+        <span class="tag">仅开发态注入 · 不进入生产包</span>
+      </div>
+    </section>
+
+    <section class="verdict">
+      <div class="verdict-main">
+        <div class="verdict-label">FEASIBILITY / 结论</div>
+        <h2>能做，而且两个方向应该共用一套映射，<br>不应该拆成两个独立功能。</h2>
+        <p>开发构建适配器负责产生“渲染节点 ↔ 源码位置”，扩展负责选择与高亮，本地 MCP 负责工作区路径、编辑器打开和 AI 工具调用。</p>
+      </div>
+      <div class="verdict-side">
+        <strong>一个必须接受的边界</strong>
+        <p>普通运行时 DOM 不会天然记录源码位置。没有构建注入或框架开发元数据时，只能给启发式候选，不能承诺精确跳转。</p>
+      </div>
+    </section>
+
+    <!-- 核心设计 -->
+    <section class="section" id="core">
+      <div class="section-heading">
+        <div>
+          <div class="kicker">01 / SHARED MAPPING</div>
+          <h2 class="section-title">一份映射，支撑两个方向</h2>
+        </div>
+        <p class="section-intro">先把不同框架的开发态信息归一化，<br>后续 MCP、扩展和微前端都复用它。</p>
+      </div>
+
+      <div class="architecture">
+        <div class="arch-node">
+          <div class="arch-icon">DEV</div>
+          <h3>构建与框架适配器</h3>
+          <p>React 读取 JSX 开发源码信息与组件关系；Vue 消费编译位置或 Inspector 标记。只在开发环境启用。</p>
+        </div>
+        <div class="arch-arrow">⇄</div>
+        <div class="arch-node center">
+          <div class="arch-icon">MAP</div>
+          <h3>页面内定位运行时</h3>
+          <p>维护元素、组件层级和源码位置的对应关系，向内容脚本提供受控查询，不开放任意代码执行。</p>
+        </div>
+        <div class="arch-arrow">⇄</div>
+        <div class="arch-node">
+          <div class="arch-icon">MCP</div>
+          <h3>扩展 + 本地服务</h3>
+          <p>扩展负责框选、高亮；MCP 将相对路径解析到工作区，打开编辑器，并向 AI 返回结构化证据。</p>
+        </div>
+      </div>
+      <div class="shared-index">
+        统一定位键：<code>appId + relativePath + line + column</code>
+        <span>·</span> 页面只暴露项目相对路径，绝对路径留在本机服务中
+      </div>
+    </section>
+
+    <!-- 双向定位 -->
+    <section class="section" id="bidirectional">
+      <div class="section-heading">
+        <div>
+          <div class="kicker">02 / BIDIRECTIONAL LOCATION</div>
+          <h2 class="section-title">正向找来源，反向看渲染</h2>
+        </div>
+        <p class="section-intro">不是文本搜索的替代品，<br>而是基于真实渲染关系的定位。</p>
+      </div>
+
+      <article class="direction" style="--accent: var(--violet);">
+        <div class="direction-head">
+          <div>
+            <div class="direction-no">A · PAGE → SOURCE</div>
+            <h3>页面到源码：从异常元素直达责任代码</h3>
+            <p>按住快捷键选择元素，显示<strong>精确节点位置 + 父组件链</strong>；确认后打开编辑器对应行，或把位置交还给 AI。</p>
+          </div>
+          <div class="outcome"><span>OUTPUT</span><strong>relativePath / line / column<br>证据等级 / 组件链 / 工作区</strong></div>
+        </div>
+        <div class="direction-body">
+          <div class="diagram-box">
+            <div class="diagram-caption">选择异常节点，沿映射找到源码 <span>EXACT &amp; PARENT CHAIN</span></div>
+            <svg class="diagram" viewBox="0 0 650 246" role="img" aria-label="页面元素定位到源码的流程">
+              <defs><marker id="pa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#829087"/></marker></defs>
+              <rect x="4" y="30" width="190" height="172" rx="15" fill="#f7f6f2" stroke="#dce2db"/>
+              <rect x="20" y="49" width="158" height="25" rx="6" fill="#e8ece5"/>
+              <text x="30" y="66" font-size="10" fill="#68746e">订单管理 / 列表页</text>
+              <rect x="20" y="86" width="158" height="76" rx="9" fill="#fff" stroke="#c1b2ff" stroke-width="2"/>
+              <text x="31" y="109" font-size="10" fill="#68746e">实收金额</text>
+              <text x="31" y="137" font-size="21" font-weight="800" fill="#17211d">¥ 8,240.00</text>
+              <path d="M160 150l13 17h-26z" fill="#c1b2ff"/>
+              <text x="99" y="224" text-anchor="middle" font-size="11" font-weight="700" fill="#17211d">① 用户选中异常元素</text>
+              <path d="M202 116H246" stroke="#829087" stroke-width="1.5" marker-end="url(#pa)"/>
+              <rect x="254" y="42" width="152" height="147" rx="14" fill="#eee9ff" stroke="#d4c8f5"/>
+              <text x="270" y="66" font-size="11" font-weight="700" fill="#574585">定位运行时</text>
+              <text x="270" y="94" font-size="10" fill="#68746e">精确节点</text>
+              <text x="270" y="115" font-size="11" class="mono" fill="#17211d">Amount.tsx : 86</text>
+              <text x="270" y="143" font-size="10" fill="#68746e">父组件链</text>
+              <text x="270" y="163" font-size="10" class="mono" fill="#574585">OrderPage → Amount</text>
+              <path d="M414 116H458" stroke="#829087" stroke-width="1.5" marker-end="url(#pa)"/>
+              <rect x="466" y="30" width="180" height="172" rx="14" fill="#17211d"/>
+              <circle cx="485" cy="50" r="4" fill="#ffbc76"/><circle cx="498" cy="50" r="4" fill="#c9f36b"/>
+              <text x="482" y="81" font-size="11" class="mono" fill="#c1b2ff">Amount.tsx</text>
+              <text x="482" y="105" font-size="10" class="mono" fill="#81948a">84  return (</text>
+              <rect x="477" y="114" width="157" height="26" rx="4" fill="#35463c"/>
+              <text x="482" y="132" font-size="10" class="mono" fill="#c9f36b">86    &lt;Amount value=… /&gt;</text>
+              <text x="482" y="157" font-size="10" class="mono" fill="#81948a">87  );</text>
+              <text x="482" y="184" font-size="9" fill="#91a298">本机打开编辑器 / 返回 AI</text>
+            </svg>
+          </div>
+          <aside class="details">
+            <div class="detail"><div class="detail-label">为什么不是全文搜索？</div><p>同一个文案、组件和金额可能出现在多个文件里。源码映射来自当前真实节点，因此能缩小到实际参与渲染的位置。</p></div>
+            <div class="detail"><div class="detail-label">为什么保留父组件链？</div><p>叶子元素可能来自通用组件，真正需要修改的是父级传参。默认给精确位置，同时允许继续上钻。</p></div>
+            <div class="detail"><div class="detail-label">已有方案怎么借鉴？</div><p>React 可复用 JSX Source 的开发信息；Vue 可适配已有 Inspector 元数据，但统一接入 Peek Web 的 MCP 与证据模型。</p></div>
+          </aside>
+        </div>
+      </article>
+
+      <article class="direction" style="--accent: var(--cyan);">
+        <div class="direction-head">
+          <div>
+            <div class="direction-no">B · SOURCE → PAGE</div>
+            <h3>源码到页面：框出这段代码的真实渲染结果</h3>
+            <p>输入文件与行列，查询同一份映射并高亮对应节点。<strong>一对多、条件未渲染、只有父组件匹配</strong>都必须如实呈现。</p>
+          </div>
+          <div class="outcome"><span>OUTPUT</span><strong>matchCount / elementRefs<br>页面高亮 / 未渲染原因</strong></div>
+        </div>
+        <div class="direction-body">
+          <div class="diagram-box">
+            <div class="diagram-caption">从光标位置反查当前页面 <span>HIGHLIGHT REAL NODES</span></div>
+            <svg class="diagram" viewBox="0 0 650 254" role="img" aria-label="源码位置反向高亮页面节点的流程">
+              <defs><marker id="pb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#829087"/></marker></defs>
+              <rect x="4" y="36" width="190" height="174" rx="14" fill="#17211d"/>
+              <text x="20" y="62" font-size="11" class="mono" fill="#8ee1e7">OrderRow.tsx : 42</text>
+              <text x="20" y="91" font-size="10" class="mono" fill="#81948a">40  return (</text>
+              <rect x="15" y="100" width="168" height="27" rx="4" fill="#31473f"/>
+              <text x="20" y="118" font-size="10" class="mono" fill="#c9f36b">42    &lt;StatusTag … /&gt;</text>
+              <text x="20" y="148" font-size="10" class="mono" fill="#81948a">43  );</text>
+              <text x="20" y="184" font-size="9" fill="#91a298">AI 传入文件与光标位置</text>
+              <path d="M202 120H246" stroke="#829087" stroke-width="1.5" marker-end="url(#pb)"/>
+              <rect x="254" y="57" width="142" height="126" rx="14" fill="#e9f7f7" stroke="#c2e2e1"/>
+              <text x="325" y="84" text-anchor="middle" font-size="11" font-weight="700" fill="#196b4e">反查共享映射</text>
+              <text x="325" y="111" text-anchor="middle" font-size="10" fill="#68746e">SourceKey</text>
+              <text x="325" y="134" text-anchor="middle" font-size="18" class="mono" font-weight="700" fill="#17211d">3 nodes</text>
+              <text x="325" y="159" text-anchor="middle" font-size="9" fill="#68746e">循环渲染 = 多个实例</text>
+              <path d="M404 120H448" stroke="#829087" stroke-width="1.5" marker-end="url(#pb)"/>
+              <rect x="456" y="25" width="190" height="205" rx="14" fill="#f7f8f4" stroke="#dce2db"/>
+              <text x="472" y="50" font-size="10" fill="#68746e">当前页面 · 订单列表</text>
+              <rect x="472" y="66" width="158" height="36" rx="7" fill="#fff" stroke="#8ee1e7" stroke-width="2"/>
+              <text x="483" y="88" font-size="10" fill="#17211d">订单 A　<tspan fill="#196b4e" font-weight="700">已支付</tspan></text>
+              <rect x="472" y="111" width="158" height="36" rx="7" fill="#fff" stroke="#8ee1e7" stroke-width="2"/>
+              <text x="483" y="133" font-size="10" fill="#17211d">订单 B　<tspan fill="#196b4e" font-weight="700">已支付</tspan></text>
+              <rect x="472" y="156" width="158" height="36" rx="7" fill="#fff" stroke="#8ee1e7" stroke-width="2"/>
+              <text x="483" y="178" font-size="10" fill="#17211d">订单 C　<tspan fill="#196b4e" font-weight="700">已支付</tspan></text>
+              <text x="551" y="214" text-anchor="middle" font-size="9" fill="#68746e">全部框选，不假装只有一个</text>
+            </svg>
+          </div>
+          <aside class="details">
+            <div class="detail"><div class="detail-label">第一阶段怎么传位置？</div><p>由 AI 客户端传入 <code>filePath + line + column</code>。MCP 本身不知道 IDE 光标；自动读取光标留给后续编辑器插件。</p></div>
+            <div class="detail"><div class="detail-label">代码没有直接 DOM 怎么办？</div><p>Hook、工具函数、条件分支可能没有对应节点。返回“无直接渲染”，最多提供最近组件级候选，不能高亮无关元素。</p></div>
+            <div class="detail"><div class="detail-label">HMR 后怎么处理？</div><p>映射随渲染更新，旧 elementRef 失效后按 SourceKey 重新查询，避免把更新前的节点当作当前结果。</p></div>
+          </aside>
+        </div>
+      </article>
+
+      <div class="truth-strip" aria-label="定位结果证据等级">
+        <div class="truth exact"><b>EXACT</b><p>有节点级源码证据，可以直接跳转或精确高亮。</p></div>
+        <div class="truth component"><b>COMPONENT</b><p>只有组件级证据，明确标注范围，不冒充精确行。</p></div>
+        <div class="truth multiple"><b>MULTIPLE</b><p>一对多全部返回，列表与循环不强行选第一个。</p></div>
+        <div class="truth none"><b>UNRESOLVED</b><p>无映射或当前未渲染，返回原因与下一步建议。</p></div>
+      </div>
+    </section>
+
+    <!-- qiankun -->
+    <section class="section" id="qiankun">
+      <div class="section-heading">
+        <div>
+          <div class="kicker">03 / MICRO-FRONTEND EXTENSION</div>
+          <h2 class="section-title">qiankun：两个项目，仍然是一套定位闭环</h2>
+        </div>
+        <p class="section-intro">这是后续扩展，不阻塞单应用版本。<br>核心不是装两个扩展，而是区分应用归属。</p>
+      </div>
+
+      <div class="micro">
+        <div class="micro-head">
+          <div>
+            <div class="kicker">ONE EXTENSION · ONE MCP · MULTIPLE WORKSPACES</div>
+            <h3>主应用与子应用各自接入开发适配器，<br>浏览器和本地服务只保留一份。</h3>
+            <p>每个项目维护自己的源码映射；Peek Web 用 appId 把映射、DOM 根节点和工作区绑定。即使两个项目都有 <span class="inline">src/App.tsx</span>，也不会跳错。</p>
+          </div>
+          <div class="key-box">
+            <span>微前端下的唯一定位键</span>
+            <code>order + src/OrderRow.tsx + 42:8</code>
+          </div>
+        </div>
+        <div class="micro-diagram">
+          <svg class="diagram" viewBox="0 0 1030 375" role="img" aria-label="qiankun 主应用和子应用通过同一扩展与 MCP 双向定位的架构图">
+            <defs><marker id="qa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#82958a"/></marker></defs>
+            <rect x="4" y="28" width="250" height="127" rx="15" fill="#22332b" stroke="#46574d"/>
+            <text x="22" y="54" font-size="12" font-weight="700" fill="#c1b2ff">项目 A · 主应用 shell</text>
+            <text x="22" y="81" font-size="10" class="mono" fill="#b4c1b8">/repo/marketing-shell</text>
+            <text x="22" y="107" font-size="10" fill="#b4c1b8">构建适配器 + appId: shell</text>
+            <text x="22" y="133" font-size="10" fill="#7f9287">负责导航、布局、子应用容器</text>
+            <rect x="4" y="199" width="250" height="127" rx="15" fill="#22332b" stroke="#46574d"/>
+            <text x="22" y="225" font-size="12" font-weight="700" fill="#8ee1e7">项目 B · 子应用 order</text>
+            <text x="22" y="252" font-size="10" class="mono" fill="#b4c1b8">/repo/order-app</text>
+            <text x="22" y="278" font-size="10" fill="#b4c1b8">构建适配器 + appId: order</text>
+            <text x="22" y="304" font-size="10" fill="#7f9287">独立仓库、端口与构建链路</text>
+
+            <path d="M263 91H320L354 145" fill="none" stroke="#82958a" stroke-width="1.5" marker-end="url(#qa)"/>
+            <path d="M263 262H320L354 210" fill="none" stroke="#82958a" stroke-width="1.5" marker-end="url(#qa)"/>
+            <rect x="363" y="57" width="315" height="259" rx="17" fill="#f5f5f0"/>
+            <text x="383" y="84" font-size="11" font-weight="700" fill="#17211d">同一个 Chrome 标签页</text>
+            <rect x="383" y="101" width="275" height="55" rx="9" fill="#e4daff"/>
+            <text x="398" y="124" font-size="10" font-weight="700" fill="#574585">shell · 顶部导航</text>
+            <text x="398" y="143" font-size="9" fill="#68746e">点击这里 → 主应用工作区</text>
+            <rect x="383" y="169" width="275" height="125" rx="9" fill="#d9f0f0"/>
+            <text x="398" y="193" font-size="10" font-weight="700" fill="#196b4e">qiankun container · order</text>
+            <rect x="398" y="208" width="245" height="29" rx="6" fill="#fff"/>
+            <rect x="398" y="246" width="245" height="29" rx="6" fill="#fff"/>
+            <text x="409" y="227" font-size="9" fill="#68746e">订单列表 / StatusTag</text>
+            <text x="409" y="265" font-size="9" fill="#68746e">点击这里 → 子应用工作区</text>
+            <text x="520" y="341" text-anchor="middle" font-size="10" fill="#a8b8ae">按最近应用根确定归属，不在整个 document 中混查</text>
+
+            <path d="M687 187H746" stroke="#82958a" stroke-width="1.5" marker-end="url(#qa)"/>
+            <rect x="756" y="81" width="266" height="212" rx="16" fill="#22332b" stroke="#46574d"/>
+            <text x="889" y="111" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">一个 Peek Web 扩展 + MCP</text>
+            <rect x="777" y="132" width="224" height="52" rx="8" fill="#2c4035"/>
+            <text x="790" y="153" font-size="10" class="mono" fill="#c9f36b">shell → /repo/marketing-shell</text>
+            <text x="790" y="172" font-size="9" fill="#a9b8ae">工作区注册与编辑器打开</text>
+            <rect x="777" y="194" width="224" height="52" rx="8" fill="#2c4035"/>
+            <text x="790" y="215" font-size="10" class="mono" fill="#8ee1e7">order → /repo/order-app</text>
+            <text x="790" y="234" font-size="9" fill="#a9b8ae">反查只搜索 order 应用根</text>
+            <text x="889" y="274" text-anchor="middle" font-size="9" fill="#8ea096">未挂载时返回 APP_INACTIVE</text>
+          </svg>
+        </div>
+        <div class="micro-rules">
+          <div class="micro-rule"><b>① 两个项目都接入</b><p>主、子应用分别启用开发适配器并声明唯一 appId；无需安装多份浏览器扩展。</p></div>
+          <div class="micro-rule"><b>② 注册两个工作区</b><p>本地服务保存 appId → 根目录映射，页面只传相对路径，打开编辑器时再拼绝对路径。</p></div>
+          <div class="micro-rule"><b>③ 以应用根为边界</b><p>利用 qiankun 的 name、container 和挂载生命周期维护归属；允许同时挂载多个子应用。</p></div>
+          <div class="micro-rule"><b>④ 处理隔离与卸载</b><p>查询遍历开放 ShadowRoot；不依赖共享 window 全局。子应用未激活时明确返回未挂载。</p></div>
+        </div>
+      </div>
+
+      <div class="usage">
+        <div class="usage-card">
+          <h3>页面 → 源码：不再猜属于哪个仓库</h3>
+          <ol>
+            <li>在主应用导航点击，定位键为 <strong>shell:…</strong>，打开主项目。</li>
+            <li>在订单列表点击，定位键为 <strong>order:…</strong>，打开子项目。</li>
+            <li>通用组件若来自独立依赖包，后续再增加 workspace 别名，不误归入当前仓库。</li>
+          </ol>
+        </div>
+        <div class="usage-card">
+          <h3>源码 → 页面：先限定应用，再查节点</h3>
+          <ol>
+            <li>AI 传入 <strong>order + 文件行列</strong>，服务识别目标子应用。</li>
+            <li>已挂载则只在该应用根内高亮；未挂载则返回原因和对应 activeRule 提示。</li>
+            <li>同名文件、同文案元素不会跨主从应用串结果。</li>
+          </ol>
+        </div>
+      </div>
+    </section>
+
+    <!-- 阶段 -->
+    <section class="section" id="phases">
+      <div class="section-heading">
+        <div>
+          <div class="kicker">04 / DELIVERY ORDER</div>
+          <h2 class="section-title">先把单应用双向定位做准</h2>
+        </div>
+        <p class="section-intro">顺序按可验证价值推进，<br>不让微前端复杂度提前进入核心闭环。</p>
+      </div>
+      <div class="phase-list">
+        <div class="phase first">
+          <div class="phase-no">PHASE 1 · 当前优先</div>
+          <h3>单应用双向定位</h3>
+          <p>优先支持一种主技术栈的开发态；完成页面选择、源码跳转、源码反查、高亮和证据分级。编辑器通过本地命令打开。</p>
+        </div>
+        <div class="phase-arrow">→</div>
+        <div class="phase">
+          <div class="phase-no">PHASE 2 · 场景扩展</div>
+          <h3>qiankun 多工作区</h3>
+          <p>增加 appId、应用根注册、工作区路由和未挂载状态；验证主从项目同名文件与多实例渲染。</p>
+        </div>
+        <div class="phase-arrow">→</div>
+        <div class="phase">
+          <div class="phase-no">PHASE 3 · 体验增强</div>
+          <h3>IDE 光标与选区联动</h3>
+          <p>通过编辑器插件自动获取当前位置、监听选区并一键唤起页面高亮，不再依赖 AI 客户端传递文件行列。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 验收 -->
+    <section class="section">
+      <div class="section-heading">
+        <div>
+          <div class="kicker">05 / ACCEPTANCE</div>
+          <h2 class="section-title">用“不会误导”作为验收标准</h2>
+        </div>
+      </div>
+      <div class="acceptance">
+        <div class="check">点击真实节点，打开的文件与行列有直接开发态证据，而非仅靠文本搜索。</div>
+        <div class="check">通用组件场景可以继续查看父组件链，区分“渲染节点”和“业务传参”。</div>
+        <div class="check">循环生成多个节点时全部列出并高亮，不默认只取第一个结果。</div>
+        <div class="check">条件未渲染、纯逻辑代码、无映射分别返回不同原因，不框选无关元素。</div>
+        <div class="check">HMR 或页面导航后重新查询，不使用失效节点伪造反向定位成功。</div>
+        <div class="check">qiankun 主从项目存在同名文件时，仍能依据 appId 打开正确工作区。</div>
+        <div class="check">子应用未激活时返回 APP_INACTIVE，不误报为“源码没有渲染节点”。</div>
+        <div class="check">所有源码注入只存在于开发构建，生产页面不携带本地源码路径。</div>
+      </div>
+    </section>
+
+    <section class="notes">
+      <h2>调研依据与<br>设计边界</h2>
+      <div>
+        <p><strong>现有方案证明了“页面到源码”的可行性，但 Peek Web 的增量是双向共享映射、MCP 结构化结果、证据分级与多工作区归属。</strong></p>
+        <ul>
+          <li><a href="https://github.com/ericclemmons/click-to-component" target="_blank" rel="noreferrer">click-to-component</a>：React 中 Option + Click 打开组件源码，并展示父组件、props 与源码位置。</li>
+          <li><a href="https://babeljs.io/docs/babel-plugin-transform-react-jsx-source" target="_blank" rel="noreferrer">Babel JSX Source</a>：开发转换可附加 fileName、lineNumber、columnNumber。</li>
+          <li><a href="https://github.com/webfansplz/vite-plugin-vue-inspector" target="_blank" rel="noreferrer">vite-plugin-vue-inspector</a>：Vue 3 + Vite 使用编译位置、source map 与开发态 Inspector 标记完成点击跳转。</li>
+          <li><a href="https://qiankun.umijs.org/guide/getting-started" target="_blank" rel="noreferrer">qiankun Getting Started</a> 与 <a href="https://github.com/umijs/qiankun/blob/master/docs/api/README.md" target="_blank" rel="noreferrer">API</a>：主从应用具有 name、entry、container、activeRule 和挂载生命周期；严格样式隔离涉及 Shadow DOM。</li>
+        </ul>
+        <p style="margin-top:16px;">本文是设计调研与实施边界，不表示当前插件已经实现上述能力；框架适配器的具体覆盖范围应在第一阶段单独验收。</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="shell">
+    <span>Peek Web / PageBridge · 双向源码定位设计</span>
+    <span>Page ⇄ Source · Evidence before answer</span>
+  </footer>
+
+  <script>
+    (function () {
+      var links = Array.prototype.slice.call(document.querySelectorAll('.nav a'));
+      var sections = links.map(function (link) { return document.querySelector(link.getAttribute('href')); });
+      if (!('IntersectionObserver' in window)) return;
+      var observer = new IntersectionObserver(function (entries) {
+        entries.forEach(function (entry) {
+          if (!entry.isIntersecting) return;
+          links.forEach(function (link) {
+            link.classList.toggle('active', link.getAttribute('href') === '#' + entry.target.id);
+          });
+        });
+      }, { rootMargin: '-24% 0px -62% 0px', threshold: 0 });
+      sections.forEach(function (section) { if (section) observer.observe(section); });
+    })();
+  </script>
+</body>
+</html>
