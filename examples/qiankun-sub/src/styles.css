@@ -1,0 +1,16 @@
+.order-page { background: #fff; border-radius: 10px; padding: 18px 20px; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+.order-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; }
+.order-head h2 { margin: 0; font-size: 15px; }
+.filters { display: flex; gap: 6px; }
+.filter-btn { padding: 4px 12px; border: 1px solid #d0d7de; border-radius: 6px; background: #fff; cursor: pointer; font-size: 12px; }
+.filter-btn.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+.order-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.order-table th, .order-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+.order-table th { color: #666; font-weight: 500; background: #fafbfc; }
+.col-amount { text-align: right !important; width: 120px; }
+.amount { font-variant-numeric: tabular-nums; }
+.status-tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; }
+.tag-paid { background: #e6f4ea; color: #1a7f37; }
+.tag-pending { background: #fff8e1; color: #9a6700; }
+.tag-refund { background: #fdecea; color: #cf222e; }
+.order-foot { color: #888; font-size: 12px; margin: 10px 0 0; }
