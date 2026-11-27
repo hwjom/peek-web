@@ -797,10 +797,9 @@ function init(): void {
     ev.stopPropagation();
     if (!el) return;
     const context = buildElementContext(el);
-    const rect = context.rect;
     stopChatPick();
     openChatPanel(context);
-    drawHighlights([{ rect, label: `对话目标 <${context.tagName}>` }], 4000);
+    drawHighlights([{ el, label: `对话目标 <${context.tagName}>` }], 4000);
   }
 
   function onChatKey(ev: KeyboardEvent): void {
