@@ -12,59 +12,84 @@ interface Status {
   enabled: boolean;
   authorizedTabs: number[];
   capturingTabs: number[];
+  activeTabId: number | null;
+  activeTabAuthorized: boolean;
 }
 
 async function refresh(): Promise<void> {
   const s = (await chrome.runtime.sendMessage({ type: 'popup-status' })) as Status;
-  const dot = $('dot');
-  dot.className = `dot ${s.state}`;
+  $('dot').className = `dot ${s.state}`;
+  $('status').className = `status ${s.state}`;
   $('state').textContent = STATE_TEXT[s.state] ?? s.state;
+  $('portLabel').textContent = `127.0.0.1:${s.port || 9427}`;
+  $('portToggle').textContent = `端口 ${s.port || 9427} ›`;
   ($('port') as HTMLInputElement).value = String(s.port || 9427);
+  $('auth').className = `switch${s.activeTabAuthorized ? '' : ' off'}`;
   const meta: string[] = [];
-  meta.push(s.enabled ? '自动直连已开启' : '已手动断开');
-  if (s.authorizedTabs.length) meta.push(`已授权标签页: ${s.authorizedTabs.join(', ')}`);
+  if (!s.enabled) meta.push('已手动断开');
   if (s.capturingTabs.length) meta.push(`抓包中: ${s.capturingTabs.join(', ')}`);
   $('meta').textContent = meta.join('　|　');
   await refreshEditors();
 }
 
+// ---------------- 选取元素（唯一入口，结果卡上再决定 看源码 / 问 AI） ----------------
+
+$('pick').addEventListener('click', async () => {
+  const r = await chrome.runtime.sendMessage({ type: 'popup-pick' }) as {
+    ok: boolean; tabId?: number; error?: { message?: string } | null;
+  };
+  if (r.ok) {
+    window.close();
+  } else {
+    $('meta').textContent = `选取失败：${r.error?.message ?? '无活动标签页或页面受限'}`;
+  }
+});
+
+// ---------------- 授权 / 快捷键开关 ----------------
+
+$('auth').addEventListener('click', async () => {
+  const r = await chrome.runtime.sendMessage({ type: 'popup-auth-toggle' }) as {
+    ok: boolean; authorized?: boolean;
+  };
+  if (r.ok) {
+    $('auth').className = `switch${r.authorized ? '' : ' off'}`;
+    $('meta').textContent = r.authorized ? '已授权当前标签页（DOM 操作 / 抓包）' : '已取消当前标签页授权';
+  } else {
+    $('meta').textContent = '授权失败：无活动标签页';
+  }
+});
+
+async function refreshHotkeys(): Promise<void> {
+  const s = await chrome.storage.local.get('hotkeysEnabled');
+  $('hotkeys').className = `switch${s.hotkeysEnabled === false ? ' off' : ''}`;
+}
+$('hotkeys').addEventListener('click', async () => {
+  const s = await chrome.storage.local.get('hotkeysEnabled');
+  const next = s.hotkeysEnabled === false;
+  await chrome.storage.local.set({ hotkeysEnabled: next });
+  $('hotkeys').className = `switch${next ? '' : ' off'}`;
+  $('meta').textContent = next ? '键盘快捷键已开启' : '键盘快捷键已关闭（Esc 与模式内按键仍可用）';
+});
+
+// ---------------- 连接设置 ----------------
+
+$('portToggle').addEventListener('click', () => {
+  $('portEdit').classList.toggle('show');
+});
+
 $('save').addEventListener('click', async () => {
   const port = Number(($('port') as HTMLInputElement).value) || 9427;
   await chrome.runtime.sendMessage({ type: 'popup-config', port });
+  $('portEdit').classList.remove('show');
   setTimeout(refresh, 500);
 });
 
-$('authorize').addEventListener('click', async () => {
-  const r = (await chrome.runtime.sendMessage({ type: 'popup-authorize' })) as { ok: boolean; tabId?: number };
-  $('meta').textContent = r.ok ? `已授权标签页 ${r.tabId}` : '授权失败：无活动标签页';
+$('disconnect').addEventListener('click', async () => {
+  await chrome.runtime.sendMessage({ type: 'popup-disconnect' });
   setTimeout(refresh, 300);
 });
 
-$('pick').addEventListener('click', async () => {
-  const r = (await chrome.runtime.sendMessage({ type: 'popup-pick' })) as {
-    ok: boolean; tabId?: number; error?: { message?: string } | null;
-  };
-  if (r.ok) {
-    $('meta').textContent = `选取模式已开启（标签页 ${r.tabId}）：点击页面元素定位源码，Esc 取消`;
-    window.close();
-  } else {
-    $('meta').textContent = `选取失败：${r.error?.message ?? '页面未接入定位适配器或无活动标签页'}`;
-  }
-});
-
-$('chat').addEventListener('click', async () => {
-  const r = (await chrome.runtime.sendMessage({ type: 'popup-chat-pick' })) as {
-    ok: boolean; tabId?: number; error?: { message?: string } | null;
-  };
-  if (r.ok) {
-    $('meta').textContent = `元素对话已开启（标签页 ${r.tabId}）：点击页面元素打开对话面板，Esc 取消`;
-    window.close();
-  } else {
-    $('meta').textContent = `开启失败：${r.error?.message ?? '无活动标签页或页面受限'}`;
-  }
-});
-
-// ---------------- 编辑器选择 ----------------
+// ---------------- 编辑器选择（自定义下拉） ----------------
 
 interface EditorInfo {
   editor: string;
@@ -73,17 +98,29 @@ interface EditorInfo {
 
 let lastEditorSig = '';
 
+function closeEditorDD(): void { $('editorDD').classList.remove('open'); }
+$('editorBtn').addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  if (!$('editorBtn').classList.contains('disabled')) $('editorDD').classList.toggle('open');
+});
+document.addEventListener('click', (ev) => {
+  if (!(ev.target as HTMLElement).closest('#editorDD')) closeEditorDD();
+});
+document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeEditorDD(); });
+
 async function refreshEditors(): Promise<void> {
-  const sel = $('editor') as HTMLSelectElement;
-  const r = (await chrome.runtime.sendMessage({ type: 'popup-editor-info' })) as {
+  const btnLabel = $('editorLabel');
+  const list = $('editorList');
+  const r = await chrome.runtime.sendMessage({ type: 'popup-editor-info' }) as {
     ok: boolean; data?: EditorInfo;
   };
   if (!r?.ok || !r.data) {
     if (lastEditorSig !== '__offline__') {
       lastEditorSig = '__offline__';
-      sel.innerHTML = '';
-      sel.appendChild(new Option('未连接本地服务', ''));
-      sel.disabled = true;
+      btnLabel.textContent = '未连接本地服务';
+      list.innerHTML = '';
+      $('editorBtn').classList.add('disabled');
+      closeEditorDD();
     }
     return;
   }
@@ -92,30 +129,61 @@ async function refreshEditors(): Promise<void> {
   const sig = JSON.stringify([editor, editors]);
   if (sig === lastEditorSig) return;
   lastEditorSig = sig;
-  sel.disabled = false;
-  sel.innerHTML = '';
+  $('editorBtn').classList.remove('disabled');
+  btnLabel.textContent = editors.find((e) => e.id === editor)?.label ?? editor;
+  list.innerHTML = '';
   for (const e of editors) {
-    const label = e.label + (e.id !== 'custom' && !e.available ? '（未检测到）' : '');
-    sel.appendChild(new Option(label, e.id, false, e.id === editor));
+    const unavailable = e.id !== 'custom' && !e.available;
+    const item = document.createElement('button');
+    item.className = 'dd-item' + (e.id === editor ? ' sel' : '') + (unavailable ? ' dim' : '');
+    const name = document.createElement('span');
+    name.textContent = e.label;
+    item.appendChild(name);
+    if (e.id === editor) {
+      const check = document.createElement('i');
+      check.textContent = '✓';
+      item.appendChild(check);
+    } else if (unavailable) {
+      const tag = document.createElement('em');
+      tag.textContent = '未检测到';
+      item.appendChild(tag);
+    }
+    item.addEventListener('click', async () => {
+      closeEditorDD();
+      const rr = await chrome.runtime.sendMessage({
+        type: 'popup-editor-select', editor: e.id,
+      }) as { ok: boolean; error?: { message?: string } };
+      $('meta').textContent = rr.ok
+        ? `编辑器已切换：${e.label}`
+        : `切换失败：${rr.error?.message ?? '本地服务无响应'}`;
+      lastEditorSig = '';
+      void refreshEditors();
+    });
+    list.appendChild(item);
   }
 }
 
-$('editor').addEventListener('change', async () => {
-  const sel = $('editor') as HTMLSelectElement;
-  const r = (await chrome.runtime.sendMessage({
-    type: 'popup-editor-select', editor: sel.value,
-  })) as { ok: boolean; error?: { message?: string } };
-  $('meta').textContent = r.ok
-    ? `编辑器已切换：${sel.options[sel.selectedIndex]?.textContent ?? sel.value}`
-    : `切换失败：${r.error?.message ?? '本地服务无响应'}`;
-  lastEditorSig = '';
-  void refreshEditors();
-});
+// ---------------- 清除痕迹并重置 ----------------
 
-$('disconnect').addEventListener('click', async () => {
-  await chrome.runtime.sendMessage({ type: 'popup-disconnect' });
-  setTimeout(refresh, 300);
+$('wipe').addEventListener('click', () => $('wipeModal').classList.add('show'));
+$('wipeCancel').addEventListener('click', () => $('wipeModal').classList.remove('show'));
+$('wipeModal').addEventListener('click', (ev) => {
+  if (ev.target === ev.currentTarget) $('wipeModal').classList.remove('show');
+});
+$('wipeConfirm').addEventListener('click', async () => {
+  $('wipeConfirm').textContent = '清除中…';
+  const r = await chrome.runtime.sendMessage({ type: 'popup-wipe' }) as {
+    ok: boolean; serverCleared?: boolean; serverError?: { message?: string } | null;
+  };
+  $('wipeConfirm').textContent = '确认清除';
+  $('wipeModal').classList.remove('show');
+  $('meta').textContent = r?.ok
+    ? (r.serverCleared ? '已清除痕迹并重置（含服务端缓存）' : `本地已重置；服务端未清：${r.serverError?.message ?? '未连接'}`)
+    : '清除失败，请重试';
+  await refreshHotkeys();
+  setTimeout(refresh, 400);
 });
 
 void refresh();
+void refreshHotkeys();
 setInterval(refresh, 2000);
