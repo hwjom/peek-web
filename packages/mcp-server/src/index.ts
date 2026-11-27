@@ -76,6 +76,7 @@ async function main(): Promise<void> {
         absolutePath: ws.absolutePath,
         line,
         column,
+        projectRoot: ws.workspaceRoot,
       });
       if (!result.launched) {
         return { ok: false, error: { code: 'EDITOR_LAUNCH_FAILED', message: result.error ?? '编辑器启动失败' } };

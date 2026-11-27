@@ -15,12 +15,14 @@ interface EditorPreset {
   cliNames: string[];
   /** macOS 应用包内 CLI / 启动器的常见绝对路径（相对 home 的部分自动展开） */
   appPaths: string[];
-  /** VS Code 系统一 -g file:line:column；WebStorm 用 --line/--column */
-  buildArgs: (file: string, line: number, column: number) => string[];
+  /** VS Code 系统一 -g file:line:column；WebStorm 用 --line/--column。projectRoot 用于定位到正确项目窗口 */
+  buildArgs: (file: string, line: number, column: number, projectRoot: string | null) => string[];
 }
 
-function vscodeFamilyArgs(file: string, line: number, column: number): string[] {
-  return ['-g', `${file}:${line}:${column}`];
+function vscodeFamilyArgs(file: string, line: number, column: number, projectRoot: string | null): string[] {
+  // 带上项目根：已打开则聚焦对应窗口，未打开则开该项目，避免文件落进别的窗口当散文件
+  const goto = ['-g', `${file}:${line}:${column}`];
+  return projectRoot ? [projectRoot, ...goto] : goto;
 }
 
 /** VS Code 系应用包的 CLI 固定在 Contents/Resources/app/bin/<name> */
@@ -71,7 +73,12 @@ const PRESETS: EditorPreset[] = [
       // JetBrains Toolbox 生成的 shell 启动器
       join(homedir(), 'Library/Application Support/JetBrains/Toolbox/scripts/webstorm'),
     ],
-    buildArgs: (file, line, column) => ['--line', String(line), '--column', String(column), file],
+    buildArgs: (file, line, column, projectRoot) => {
+      const at = ['--line', String(line), '--column', String(column)];
+      // 先传项目根目录：WebStorm 据此打开/聚焦该项目，再在该项目内打开文件；
+      // 只传文件时，文件不属于任何已打开项目会落进 LightEdit（无项目上下文）。
+      return projectRoot ? [projectRoot, file, ...at] : [...at, file];
+    },
   },
 ];
 
@@ -142,8 +149,11 @@ export function launchEditor(opts: {
   absolutePath: string;
   line: number;
   column: number | null;
+  /** 文件所属项目根目录；用于让编辑器定位到正确的项目窗口 */
+  projectRoot?: string | null;
 }): Promise<OpenEditorResult> {
   const file = normalizePath(opts.absolutePath);
+  const projectRoot = opts.projectRoot ? normalizePath(opts.projectRoot) : null;
   const line = Math.max(1, opts.line);
   const column = Math.max(1, opts.column ?? 1);
 
@@ -167,7 +177,7 @@ export function launchEditor(opts: {
 
   const preset = PRESETS.find((p) => p.id === opts.editor)!;
   const binary = resolveEditorBinary(preset.id);
-  const args = preset.buildArgs(file, line, column);
+  const args = preset.buildArgs(file, line, column, projectRoot);
   const display = [binary ?? preset.cliNames[0], ...args.map(quoteDisplay)].join(' ');
   if (!binary) {
     return Promise.resolve({

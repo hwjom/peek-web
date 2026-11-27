@@ -549,7 +549,7 @@ export function registerTools(
   }
 
   function openInEditor(
-    absolutePath: string, line: number, column: number | null,
+    absolutePath: string, line: number, column: number | null, projectRoot: string | null,
   ) {
     return launchEditor({
       editor: config.editor,
@@ -557,6 +557,7 @@ export function registerTools(
       absolutePath,
       line,
       column,
+      projectRoot,
     });
   }
 
@@ -667,7 +668,7 @@ export function registerTools(
       if (!existsSync(ws.absolutePath)) {
         return toMcp(fail('INVALID_ARGUMENT', ws.warning ?? `文件不存在: ${ws.absolutePath}`));
       }
-      const editor = await openInEditor(ws.absolutePath, targetLine, targetColumn);
+      const editor = await openInEditor(ws.absolutePath, targetLine, targetColumn, ws.workspaceRoot);
       if (!editor.launched) {
         return toMcp(fail('EDITOR_LAUNCH_FAILED', editor.error ?? '编辑器启动失败'));
       }
@@ -717,7 +718,7 @@ export function registerTools(
         if (!ws.absolutePath || !ws.workspaceRoot) {
           return toMcp(fail('WORKSPACE_NOT_FOUND', ws.warning ?? '工作区未注册，无法打开编辑器'));
         }
-        editor = await openInEditor(ws.absolutePath, info.primary.line, info.primary.column);
+        editor = await openInEditor(ws.absolutePath, info.primary.line, info.primary.column, ws.workspaceRoot);
         if (!editor.launched) {
           warnings.push(`编辑器打开失败: ${editor.error}（可用 editor_set 切换编辑器或调整自定义命令）`);
         }
