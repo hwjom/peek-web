@@ -826,6 +826,17 @@ function init(): void {
 
   // ---------------- 浮动对话面板 ----------------
 
+  const PANEL_SMALL = { w: 340, h: 300 };
+  const PANEL_LARGE = { w: 560, h: 420 };
+  const PANEL_MIN = { w: 280, h: 200 };
+  const PANEL_MARGIN = 8;
+
+  let chatPanelMode: 'small' | 'large' = 'small';
+
+  function clamp(v: number, min: number, max: number): number {
+    return Math.min(Math.max(v, min), max);
+  }
+
   function chatPanelRoot(): HTMLDivElement | null {
     return document.getElementById(CHAT_PANEL_ID) as HTMLDivElement | null;
   }
@@ -833,6 +844,7 @@ function init(): void {
   function closeChatPanel(): void {
     document.getElementById(CHAT_PANEL_ID)?.remove();
     chatContext = null;
+    chatPanelMode = 'small';
   }
 
   function appendChatBubble(role: 'user' | 'ai' | 'system', text: string): boolean {
@@ -889,6 +901,102 @@ function init(): void {
     }
   }
 
+  /** 依据元素视口位置选一个不盖住元素的摆放位：下方 → 左侧 → 上方 → 右侧 */
+  function placePanel(
+    panel: HTMLDivElement,
+    rect: UserElementContext['rect'],
+    w: number,
+    h: number,
+  ): void {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const m = PANEL_MARGIN;
+    const left = rect.x;
+    const top = rect.y;
+    const right = rect.x + rect.width;
+    const bottom = rect.y + rect.height;
+    const candidates = [
+      { x: clamp(left, m, vw - w - m), y: bottom + m }, // 下方
+      { x: left - w - m, y: clamp(top, m, vh - h - m) }, // 左侧
+      { x: clamp(left, m, vw - w - m), y: top - h - m }, // 上方
+      { x: right + m, y: clamp(top, m, vh - h - m) }, // 右侧
+    ];
+    const fit = candidates.find(
+      (c) => c.x >= m && c.y >= m && c.x + w <= vw - m && c.y + h <= vh - m,
+    );
+    const pos = fit ?? {
+      x: clamp(left, m, vw - w - m),
+      y: clamp(bottom + m, m, vh - h - m),
+    };
+    panel.style.left = `${pos.x}px`;
+    panel.style.top = `${pos.y}px`;
+  }
+
+  function applyPanelSize(panel: HTMLDivElement, w: number, h: number): void {
+    panel.style.width = `${w}px`;
+    panel.style.height = `${h}px`;
+    // 尺寸变化后把面板约束回视口内
+    const curX = Number(panel.style.left.replace('px', '')) || PANEL_MARGIN;
+    const curY = Number(panel.style.top.replace('px', '')) || PANEL_MARGIN;
+    panel.style.left = `${clamp(curX, PANEL_MARGIN, window.innerWidth - w - PANEL_MARGIN)}px`;
+    panel.style.top = `${clamp(curY, PANEL_MARGIN, window.innerHeight - h - PANEL_MARGIN)}px`;
+  }
+
+  /** 标题栏拖拽（按钮区不触发） */
+  function attachDrag(panel: HTMLDivElement, header: HTMLDivElement): void {
+    header.style.cursor = 'grab';
+    header.addEventListener('mousedown', (e) => {
+      if ((e.target as HTMLElement).closest('button')) return;
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const baseX = panel.offsetLeft;
+      const baseY = panel.offsetTop;
+      e.preventDefault();
+      const onMove = (ev: MouseEvent) => {
+        const x = clamp(baseX + ev.clientX - startX, 0, window.innerWidth - panel.offsetWidth);
+        const y = clamp(baseY + ev.clientY - startY, 0, window.innerHeight - panel.offsetHeight);
+        panel.style.left = `${x}px`;
+        panel.style.top = `${y}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+  }
+
+  /** 右下角拉伸 */
+  function attachResize(panel: HTMLDivElement): void {
+    const handle = document.createElement('div');
+    handle.style.cssText =
+      'position:absolute;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;' +
+      'background:linear-gradient(135deg,transparent 50%,#c9d1d9 50%);' +
+      'border-bottom-right-radius:10px;';
+    handle.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const baseW = panel.offsetWidth;
+      const baseH = panel.offsetHeight;
+      const onMove = (ev: MouseEvent) => {
+        const w = clamp(baseW + ev.clientX - startX, PANEL_MIN.w, window.innerWidth - 16);
+        const h = clamp(baseH + ev.clientY - startY, PANEL_MIN.h, window.innerHeight - 16);
+        panel.style.width = `${w}px`;
+        panel.style.height = `${h}px`;
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+    panel.appendChild(handle);
+  }
+
   function openChatPanel(context: UserElementContext): void {
     const isNew = !chatPanelRoot();
     chatContext = context;
@@ -897,10 +1005,11 @@ function init(): void {
       panel = document.createElement('div');
       panel.id = CHAT_PANEL_ID;
       panel.style.cssText =
-        'position:fixed;right:16px;bottom:16px;width:340px;max-height:60vh;z-index:2147483647;' +
-        'display:flex;flex-direction:column;background:#fff;color:#222;border:1px solid #d0d7de;' +
-        'border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);overflow:hidden;' +
+        'position:fixed;z-index:2147483647;display:flex;flex-direction:column;background:#fff;color:#222;' +
+        'border:1px solid #d0d7de;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);overflow:hidden;' +
         'font:12px/1.6 -apple-system,"PingFang SC",sans-serif;pointer-events:auto;';
+      applyPanelSize(panel, PANEL_SMALL.w, PANEL_SMALL.h);
+      placePanel(panel, context.rect, PANEL_SMALL.w, PANEL_SMALL.h);
 
       const header = document.createElement('div');
       header.style.cssText =
@@ -913,6 +1022,23 @@ function init(): void {
       target.style.cssText =
         'flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;' +
         'color:#57606a;font:11px/1.6 ui-monospace,Menlo,monospace;';
+
+      const toggle = document.createElement('button');
+      toggle.title = '小窗 / 大窗切换';
+      toggle.style.cssText =
+        'flex:none;width:22px;height:22px;border:none;background:transparent;cursor:pointer;' +
+        'font-size:14px;line-height:1;color:#57606a;';
+      const renderToggle = () => {
+        toggle.textContent = chatPanelMode === 'small' ? '⤢' : '⤡';
+      };
+      renderToggle();
+      toggle.addEventListener('click', () => {
+        chatPanelMode = chatPanelMode === 'small' ? 'large' : 'small';
+        const s = chatPanelMode === 'small' ? PANEL_SMALL : PANEL_LARGE;
+        applyPanelSize(panel!, s.w, s.h);
+        renderToggle();
+      });
+
       const repick = document.createElement('button');
       repick.textContent = '重选元素';
       repick.style.cssText =
@@ -925,7 +1051,7 @@ function init(): void {
         'flex:none;width:22px;height:22px;border:none;background:transparent;cursor:pointer;' +
         'font-size:16px;line-height:1;color:#57606a;';
       close.addEventListener('click', () => closeChatPanel());
-      header.append(title, target, repick, close);
+      header.append(title, target, toggle, repick, close);
 
       const list = document.createElement('div');
       list.id = '__peek_chat_list__';
@@ -961,13 +1087,14 @@ function init(): void {
       inputRow.append(textarea, send);
 
       panel.append(header, list, inputRow);
+      attachDrag(panel, header);
+      attachResize(panel);
       document.documentElement.appendChild(panel);
       appendChatBubble('system', '消息将发送给正在等待的 AI 会话（wait_for_user_message）');
     } else if (!isNew) {
       appendChatBubble('system', `已切换目标元素: <${context.tagName}>`);
     }
     refreshChatTarget(panel);
-    const textarea = panel.querySelector('textarea');
-    textarea?.focus();
+    panel.querySelector('textarea')?.focus();
   }
 }
