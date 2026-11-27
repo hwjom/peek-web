@@ -1,10 +1,11 @@
-const path = require('node:path');
-const webpack = require('webpack');
-const HtmlWebpackPlugin = require('html-webpack-plugin');
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import HtmlWebpackPlugin from 'html-webpack-plugin';
+import { peekReactLocatorWebpack } from '@peek/dev-adapter-react/webpack';
 
-// babel-loader + preset-react development:true 原生注入 jsx-source（__source 原始行列），
-// 等价于 Vite 侧 peekReactLocator() 的效果，无需额外插件。
-module.exports = {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export default {
   mode: 'development',
   entry: './src/main.jsx',
   devtool: 'eval-source-map',
@@ -29,11 +30,11 @@ module.exports = {
   },
   resolve: { extensions: ['.js', '.jsx'] },
   plugins: [
+    peekReactLocatorWebpack(),
     new HtmlWebpackPlugin({ template: 'public/index.html' }),
-    new webpack.DefinePlugin({ __PEEK_APP_ROOT__: JSON.stringify(__dirname) }),
   ],
   devServer: {
-    port: 7200,
+    port: 7210,
     historyApiFallback: true,
     hot: false,
     liveReload: false,

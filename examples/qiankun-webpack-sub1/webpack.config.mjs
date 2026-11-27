@@ -1,9 +1,12 @@
-const path = require('node:path');
-const webpack = require('webpack');
-const HtmlWebpackPlugin = require('html-webpack-plugin');
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import HtmlWebpackPlugin from 'html-webpack-plugin';
+import { peekReactLocatorWebpack } from '@peek/dev-adapter-react/webpack';
 
-// qiankun 子应用标准 Webpack 配置：umd 输出 + 固定 publicPath（跨端口加载资源）
-module.exports = {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// qiankun 子应用：umd 输出 + 固定 publicPath；peekReactLocatorWebpack 固化行号+注入宏
+export default {
   mode: 'development',
   entry: './src/main.jsx',
   devtool: 'eval-source-map',
@@ -36,8 +39,8 @@ module.exports = {
   },
   resolve: { extensions: ['.js', '.jsx'] },
   plugins: [
+    peekReactLocatorWebpack(),
     new HtmlWebpackPlugin({ template: 'public/index.html' }),
-    new webpack.DefinePlugin({ __PEEK_APP_ROOT__: JSON.stringify(__dirname) }),
   ],
   devServer: {
     port: 7211,

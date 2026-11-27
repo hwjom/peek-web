@@ -1,8 +1,13 @@
-const path = require('node:path');
-const webpack = require('webpack');
-const HtmlWebpackPlugin = require('html-webpack-plugin');
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import HtmlWebpackPlugin from 'html-webpack-plugin';
+import { peekReactLocatorWebpack } from '@peek/dev-adapter-react/webpack';
 
-module.exports = {
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// peekReactLocatorWebpack() 一行接入：pre-loader 固化原始行号 + 注入 __PEEK_APP_ROOT__。
+// babel-loader 仍保留（处理其余 JS/模块语法），但 JSX 行号已由 pre-loader 固化，不会被改坏。
+export default {
   mode: 'development',
   entry: './src/main.jsx',
   devtool: 'eval-source-map',
@@ -27,11 +32,11 @@ module.exports = {
   },
   resolve: { extensions: ['.js', '.jsx'] },
   plugins: [
+    peekReactLocatorWebpack(),
     new HtmlWebpackPlugin({ template: 'public/index.html' }),
-    new webpack.DefinePlugin({ __PEEK_APP_ROOT__: JSON.stringify(__dirname) }),
   ],
   devServer: {
-    port: 7210,
+    port: 7200,
     historyApiFallback: true,
     hot: false,
     liveReload: false,

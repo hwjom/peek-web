@@ -388,17 +388,23 @@ function ensureDispatcher(win: Window): void {
           return;
         }
         const results = entries.map((e) => e.resolveElement(el));
+        // 归属路由：优先取「有归属」且 rootDir 最长者。
+        const owned = results
+          .map((r, i) => ({ r, len: entries[i].rootDir?.length ?? 0 }))
+          .filter((x) => x.r.owned)
+          .sort((a, b) => b.len - a.len);
         let chosen: { info: ElementSourceInfo; owned: boolean } | undefined;
-        if (entries.length === 1) {
-          // 单应用：不做归属门槛，保持旧行为
+        if (owned.length > 0) {
+          chosen = owned[0].r;
+        } else if (entries.length === 1 && !entries[0].rootDir) {
+          // 旧接入省略 rootDir：无门槛兜底，保持单应用旧行为
           chosen = results[0];
-        } else {
-          const owned = results
-            .map((r, i) => ({ r, len: entries[i].rootDir?.length ?? 0 }))
-            .filter((x) => x.r.owned)
-            .sort((a, b) => b.len - a.len);
-          chosen = owned[0]?.r ?? results.find((_, i) => !entries[i].rootDir);
+        } else if (entries.length > 1) {
+          // 多应用都无归属：降级到无 rootDir 的兜底适配器
+          chosen = results.find((_, i) => !entries[i].rootDir);
         }
+        // 单应用且声明了 rootDir（子应用-only 模式）：非本应用元素不代答，
+        // chosen 保持 undefined → 如实 UNRESOLVED/OWNERSHIP_UNMATCHED。
         if (chosen) {
           reply(true, chosen.info);
         } else {

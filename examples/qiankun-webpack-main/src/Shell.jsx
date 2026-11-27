@@ -8,6 +8,7 @@ import { loadMicroApp } from 'qiankun';
 export function Shell() {
   const appsRef = useRef({ sub1: null, sub2: null });
   const [loaded, setLoaded] = useState(false);
+  const subOnly = new URLSearchParams(location.search).has('subonly');
 
   const mountSubs = () => {
     if (appsRef.current.sub1) return;
@@ -16,11 +17,13 @@ export function Shell() {
       entry: '//localhost:7211',
       container: '#sub1-container',
     });
-    appsRef.current.sub2 = loadMicroApp({
-      name: 'qkw-sub2',
-      entry: '//localhost:7212',
-      container: '#sub2-container',
-    });
+    if (!subOnly) {
+      appsRef.current.sub2 = loadMicroApp({
+        name: 'qkw-sub2',
+        entry: '//localhost:7212',
+        container: '#sub2-container',
+      });
+    }
     setLoaded(true);
   };
 

@@ -73,7 +73,9 @@ qiankun 把主/子应用挂在同一个 document。业务代码在子应用项�
 
 | 位置 | 改动 |
 |------|------|
-| `packages/dev-adapter-react/src/index.ts` | 注册表、单监听器分发、归属路由、索引过滤、沙箱校验 |
+| `packages/dev-adapter-react/src/index.ts` | 注册表、单监听器分发、归属路由、索引过滤、沙箱校验；单应用+rootDir 归属门槛（§8） |
+| `packages/dev-adapter-react/src/vite.ts` | Vite pre 插件：原始行列 jsx-source + JSX→jsxDEV 固化 |
+| `packages/dev-adapter-react/src/webpack.ts` / `webpack-loader.ts` | Webpack 插件 + pre-loader：同固化机制 + 注入 `__PEEK_APP_ROOT__`（§8） |
 | `packages/protocol/src/index.ts` | probe 多应用可选字段（向后兼容） |
 | `packages/mcp-server/src/editor.ts` | WebStorm 两步启动：先开项目根再定位文件（§5.2） |
 | 扩展 / MCP 服务端 | 定位归属链路无改动；编辑器启动参数随 editor.ts 调整 |
@@ -137,3 +139,40 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 
 分支 `feature_qiankun_locator`。启动：各目录 `pnpm dev`，基座页点「加载两个子应用」。
 工作区注册：`workspace_register` 分别注册各 appId（或已写入本地 `~/.peek-web/config.json`）。
+子应用-only 复现：访问 `http://localhost:7210/?subonly=1`（基座不装适配器、仅挂 sub1）。
+
+## 8. 子应用-only 模式与 Webpack/Vite 双构建支持
+
+诉求：基座由别的团队维护、不可改动；业务改动收敛到子应用一行 install + 子应用构建配置；
+只定位子应用元素，且行号不被其它构建插件改坏；微前端与单应用都不能被破坏。
+
+### 8.1 归属门槛（适配器，插件代码）
+
+- 单适配器且声明 rootDir（子应用-only）：归属门槛开启。元素 `_debugSource.fileName`
+  不在子应用 rootDir 内 → 如实 `UNRESOLVED / OWNERSHIP_UNMATCHED`，不代答基座元素。
+- 单适配器省略 rootDir（旧接入）：无门槛兜底，保持旧行为。
+- 多适配器：最长前缀归属路由（§3.2）。
+- 子应用元素行号来自子应用自身 babel jsx-source，与基座完全解耦，EXACT 级。
+- 基座将来若自行安装适配器，注册表自动升级多应用路由，子应用侧零改动。
+
+### 8.2 行号固化（不被其它插件改坏）
+
+不读 sourcemap；行号来自 JSX 转换写入的 `__source` 原始坐标。威胁只有「谁在何时写 __source」。
+
+- Vite：`peekReactLocator()`（enforce:'pre'）同一趟完成 jsx-source + JSX→jsxDEV，
+  下游 plugin-react 再处理时已无 JSX，无法覆写。
+- Webpack：`peekReactLocatorWebpack()` 注入 enforce:'pre' loader，同机制抢在
+  ts-loader / babel-loader 之前固化；并自动 DefinePlugin 注入 `__PEEK_APP_ROOT__=compiler.context`。
+  业务 webpack 配置只需 `plugins:[peekReactLocatorWebpack()]`，无需手写宏或 loader。
+- 防御分层：坐标前置固化；`__source` 缺失即诚实 UNRESOLVED（不猜行号）；
+  可选服务端行内容校验（标签比对）探测漂移（待实施）。
+
+### 8.3 回归矩阵（实测）
+
+| 场景 | 入口 | 结果 |
+|---|---|---|
+| Webpack 单应用 | 7200 | wp-single EXACT CounterPage.jsx:39（门槛不破坏单应用） |
+| 子应用-only | 7210?subonly=1 | 仅 qkw-sub1 注册；基座元素 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx:52 |
+| Webpack 多应用 | 7210 | qkw-main / qkw-sub1 / qkw-sub2 各自路由 |
+| Vite 多应用 | 7100 | qk-main / qk-sub（OrderPage.tsx）各自路由 |
+| Vite 单应用独立 | 7101 | qk-sub EXACT OrderPage.tsx:59 |
