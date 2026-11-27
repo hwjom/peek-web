@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type {
   BridgeMessage,
   ExtensionCommand,
+  ExtensionRequest,
   ToolError,
   ToolResult,
 } from '@peek/protocol';
@@ -18,6 +19,10 @@ interface Pending {
 }
 
 export type BridgeEventHandler = (event: string, payload: unknown) => void;
+export type BridgeRequestHandler = (
+  request: ExtensionRequest,
+  params: Record<string, unknown>,
+) => Promise<ToolResult>;
 
 /** 仅监听 127.0.0.1 的 WebSocket 桥；本机单用户，扩展直连、无身份校验。 */
 export class Bridge {
@@ -26,6 +31,10 @@ export class Bridge {
   private extVersion = '';
   private pending = new Map<string, Pending>();
   private eventHandler: BridgeEventHandler = () => {};
+  private requestHandler: BridgeRequestHandler = async (request) => ({
+    ok: false,
+    error: { code: 'INTERNAL_ERROR', message: `服务端未注册请求处理器: ${request}` },
+  });
   /** 已处理过的 commandId，防止重连后重复执行 */
   private seenCommands = new Set<string>();
 
@@ -33,6 +42,10 @@ export class Bridge {
 
   onEvent(handler: BridgeEventHandler): void {
     this.eventHandler = handler;
+  }
+
+  onRequest(handler: BridgeRequestHandler): void {
+    this.requestHandler = handler;
   }
 
   start(): Promise<void> {
@@ -121,8 +134,31 @@ export class Bridge {
       this.eventHandler(msg.event, msg.payload);
       return;
     }
+    if (msg.kind === 'request') {
+      void this.handleRequest(msg.id, msg.request, msg.params ?? {});
+      return;
+    }
     if (msg.kind === 'ping') {
       this.ext?.send(JSON.stringify({ kind: 'pong' }));
+    }
+  }
+
+  private async handleRequest(
+    id: string,
+    request: ExtensionRequest,
+    params: Record<string, unknown>,
+  ): Promise<void> {
+    let result: ToolResult;
+    try {
+      result = await this.requestHandler(request, params);
+    } catch (e) {
+      result = {
+        ok: false,
+        error: { code: 'INTERNAL_ERROR', message: e instanceof Error ? e.message : String(e) },
+      };
+    }
+    if (this.ext?.readyState === WebSocket.OPEN) {
+      this.ext.send(JSON.stringify({ kind: 'request-result', id, ...result }));
     }
   }
 

@@ -2,10 +2,11 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import type { NetworkRequestSummary, UserMessagePayload } from '@peek/protocol';
-import { loadOrCreateConfig, CONFIG_FILE_PATH } from './config.js';
+import { loadOrCreateConfig, saveConfig, CONFIG_FILE_PATH } from './config.js';
 import { Bridge } from './bridge.js';
 import { CaptureStore, UserMessageStore } from './store.js';
 import type { PickResult } from './store.js';
+import { detectEditors, isEditorId, launchEditor, resolveWorkspacePath } from './editor.js';
 import { registerTools } from './tools.js';
 import { startHttpServer, DEFAULT_HTTP_PORT } from './http.js';
 
@@ -35,6 +36,53 @@ async function main(): Promise<void> {
       const p = payload as UserMessagePayload;
       if (p.tabId !== undefined && typeof p.text === 'string') messages.push(p);
     }
+  });
+
+  // 扩展 -> 服务 RPC：编辑器信息与打开源码
+  bridge.onRequest(async (request, params) => {
+    if (request === 'editor_info') {
+      return {
+        ok: true,
+        data: { editor: config.editor, editors: detectEditors(), editorCommand: config.editorCommand },
+      };
+    }
+    if (request === 'editor_select') {
+      const id = params.editor;
+      if (!isEditorId(id)) {
+        return { ok: false, error: { code: 'INVALID_ARGUMENT', message: `未知编辑器: ${String(id)}` } };
+      }
+      config.editor = id;
+      saveConfig(config);
+      return {
+        ok: true,
+        data: { editor: config.editor, editors: detectEditors(), editorCommand: config.editorCommand },
+      };
+    }
+    if (request === 'open_editor') {
+      const appId = (params.appId as string | null) ?? null;
+      const filePath = params.filePath as string | undefined;
+      const line = Number(params.line) || 1;
+      const column = params.column != null ? Number(params.column) : null;
+      if (!filePath) {
+        return { ok: false, error: { code: 'INVALID_ARGUMENT', message: '缺少 filePath' } };
+      }
+      const ws = resolveWorkspacePath(config, appId, filePath);
+      if (!ws.absolutePath || !ws.workspaceRoot) {
+        return { ok: false, error: { code: 'WORKSPACE_NOT_FOUND', message: ws.warning ?? '工作区未注册' } };
+      }
+      const result = await launchEditor({
+        editor: config.editor,
+        customCommand: config.editorCommand,
+        absolutePath: ws.absolutePath,
+        line,
+        column,
+      });
+      if (!result.launched) {
+        return { ok: false, error: { code: 'EDITOR_LAUNCH_FAILED', message: result.error ?? '编辑器启动失败' } };
+      }
+      return { ok: true, data: result };
+    }
+    return { ok: false, error: { code: 'INVALID_ARGUMENT', message: `未知请求: ${request}` } };
   });
 
   await bridge.start();

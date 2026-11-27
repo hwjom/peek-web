@@ -25,6 +25,7 @@ async function refresh(): Promise<void> {
   if (s.authorizedTabs.length) meta.push(`已授权标签页: ${s.authorizedTabs.join(', ')}`);
   if (s.capturingTabs.length) meta.push(`抓包中: ${s.capturingTabs.join(', ')}`);
   $('meta').textContent = meta.join('　|　');
+  await refreshEditors();
 }
 
 $('save').addEventListener('click', async () => {
@@ -61,6 +62,54 @@ $('chat').addEventListener('click', async () => {
   } else {
     $('meta').textContent = `开启失败：${r.error?.message ?? '无活动标签页或页面受限'}`;
   }
+});
+
+// ---------------- 编辑器选择 ----------------
+
+interface EditorInfo {
+  editor: string;
+  editors: Array<{ id: string; label: string; available: boolean }>;
+}
+
+let lastEditorSig = '';
+
+async function refreshEditors(): Promise<void> {
+  const sel = $('editor') as HTMLSelectElement;
+  const r = (await chrome.runtime.sendMessage({ type: 'popup-editor-info' })) as {
+    ok: boolean; data?: EditorInfo;
+  };
+  if (!r?.ok || !r.data) {
+    if (lastEditorSig !== '__offline__') {
+      lastEditorSig = '__offline__';
+      sel.innerHTML = '';
+      sel.appendChild(new Option('未连接本地服务', ''));
+      sel.disabled = true;
+    }
+    return;
+  }
+  const { editor, editors } = r.data;
+  // 内容没变就不重建，避免打断用户正在展开的下拉
+  const sig = JSON.stringify([editor, editors]);
+  if (sig === lastEditorSig) return;
+  lastEditorSig = sig;
+  sel.disabled = false;
+  sel.innerHTML = '';
+  for (const e of editors) {
+    const label = e.label + (e.id !== 'custom' && !e.available ? '（未检测到）' : '');
+    sel.appendChild(new Option(label, e.id, false, e.id === editor));
+  }
+}
+
+$('editor').addEventListener('change', async () => {
+  const sel = $('editor') as HTMLSelectElement;
+  const r = (await chrome.runtime.sendMessage({
+    type: 'popup-editor-select', editor: sel.value,
+  })) as { ok: boolean; error?: { message?: string } };
+  $('meta').textContent = r.ok
+    ? `编辑器已切换：${sel.options[sel.selectedIndex]?.textContent ?? sel.value}`
+    : `切换失败：${r.error?.message ?? '本地服务无响应'}`;
+  lastEditorSig = '';
+  void refreshEditors();
 });
 
 $('disconnect').addEventListener('click', async () => {

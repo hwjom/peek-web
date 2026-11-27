@@ -661,6 +661,7 @@ function init(): void {
         [{ el, label: `${info.primary.filePath}:${info.primary.line}` }],
         30000,
       );
+      showPickPanel(el, info);
     }
     // 结果推送给 background -> 服务端缓存，供 source_get_pick 读取
     void chrome.runtime.sendMessage({
@@ -677,6 +678,96 @@ function init(): void {
 
   function onPickKey(ev: KeyboardEvent): void {
     if (ev.key === 'Escape') stopPick();
+  }
+
+  // ---------------- 选取结果面板（在编辑器中打开） ----------------
+
+  const PICK_PANEL_ID = '__peek_pick_panel__';
+
+  /** 选取成功后在元素附近展示源码位置 + 「在编辑器中打开」；随高亮层一起清除 */
+  function showPickPanel(el: Element, info: ElementSourceInfo): void {
+    const primary = info.primary;
+    if (!primary) return;
+    document.getElementById(PICK_PANEL_ID)?.remove();
+    const root = overlayRoot();
+    const panel = document.createElement('div');
+    panel.id = PICK_PANEL_ID;
+    panel.style.cssText =
+      'position:fixed;max-width:480px;pointer-events:auto;background:#1f2430;color:#e6e6e6;' +
+      'border-radius:8px;padding:10px 12px;box-shadow:0 6px 24px rgba(0,0,0,.35);' +
+      'font:12px/1.6 ui-monospace,Menlo,monospace;z-index:2147483647;';
+
+    const title = document.createElement('div');
+    title.style.cssText = 'word-break:break-all;margin-bottom:8px;color:#9fd3a8;';
+    title.textContent = `${primary.filePath}:${primary.line}${primary.column ? `:${primary.column}` : ''}` +
+      (primary.componentName ? `  <${primary.componentName}>` : '');
+    panel.appendChild(title);
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;align-items:center;';
+    const openBtn = document.createElement('button');
+    openBtn.textContent = '在编辑器中打开';
+    openBtn.style.cssText =
+      'padding:4px 12px;border:0;border-radius:6px;background:#1f6feb;color:#fff;' +
+      'cursor:pointer;font:12px/1.6 -apple-system,"PingFang SC",sans-serif;';
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '关闭';
+    closeBtn.style.cssText =
+      'padding:4px 10px;border:1px solid #444c5e;border-radius:6px;background:transparent;' +
+      'color:#aab2c0;cursor:pointer;font:12px/1.6 -apple-system,"PingFang SC",sans-serif;';
+    row.appendChild(openBtn);
+    row.appendChild(closeBtn);
+    panel.appendChild(row);
+
+    const status = document.createElement('div');
+    status.style.cssText = 'margin-top:6px;color:#f0a0a0;word-break:break-all;display:none;';
+    panel.appendChild(status);
+
+    openBtn.addEventListener('click', () => {
+      openBtn.disabled = true;
+      openBtn.textContent = '打开中…';
+      status.style.display = 'none';
+      chrome.runtime.sendMessage({
+        type: 'open-editor',
+        payload: {
+          appId: info.appId,
+          filePath: primary.filePath,
+          line: primary.line,
+          column: primary.column,
+        },
+      }).then((r: { ok?: boolean; error?: { message?: string } } | undefined) => {
+        if (r?.ok) {
+          openBtn.textContent = '已打开 ✓';
+          setTimeout(() => {
+            openBtn.disabled = false;
+            openBtn.textContent = '在编辑器中打开';
+          }, 1500);
+          return;
+        }
+        openBtn.disabled = false;
+        openBtn.textContent = '重试打开';
+        status.textContent = r?.error?.message ?? '打开失败：本地服务无响应';
+        status.style.display = '';
+      }).catch((e: unknown) => {
+        openBtn.disabled = false;
+        openBtn.textContent = '重试打开';
+        status.textContent = e instanceof Error ? e.message : String(e);
+        status.style.display = '';
+      });
+    });
+    closeBtn.addEventListener('click', () => panel.remove());
+
+    root.appendChild(panel);
+    // 定位：优先元素下方，贴边时收回视口内
+    const b = el.getBoundingClientRect();
+    const pw = panel.offsetWidth;
+    const ph = panel.offsetHeight;
+    let left = b.x;
+    let top = b.bottom + 8;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, b.y - ph - 8);
+    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - pw - 8);
+    panel.style.left = `${Math.max(8, left)}px`;
+    panel.style.top = `${top}px`;
   }
 
   function startPick(): void {

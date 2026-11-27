@@ -4,6 +4,7 @@ import type {
   CommandMsg,
   ContentResponse,
   ExtensionCommand,
+  ExtensionRequest,
   NetworkRequestSummary,
   TabTarget,
   ToolError,
@@ -24,6 +25,15 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 const captures = new Map<number, string>();
 /** captureId -> requestId -> 本地摘要（用于计算 duration 等） */
 const localSummaries = new Map<string, Map<string, NetworkRequestSummary>>();
+
+/** 扩展 -> 服务 RPC 的等待队列 */
+interface PendingRequest {
+  resolve: (r: ContentResponse) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+const pendingRequests = new Map<string, PendingRequest>();
+let requestSeq = 0;
+const REQUEST_TIMEOUT_MS = 15_000;
 
 function err(code: ToolError['code'], message: string, retryable = false): ContentResponse {
   return { ok: false, error: { code, message, retryable } };
@@ -71,12 +81,21 @@ async function connect(): Promise<void> {
       void handleCommand(msg);
       return;
     }
+    if (msg.kind === 'request-result') {
+      const p = pendingRequests.get(msg.id);
+      if (!p) return;
+      pendingRequests.delete(msg.id);
+      clearTimeout(p.timer);
+      p.resolve({ ok: msg.ok, data: msg.data, error: msg.error });
+      return;
+    }
     // pong / 其他忽略
   };
   ws.onclose = () => {
     connState = 'disconnected';
     stopPing();
     ws = null;
+    failPendingRequests();
     scheduleReconnect();
   };
   ws.onerror = () => ws?.close();
@@ -107,6 +126,33 @@ function sendEvent(event: string, payload: unknown): boolean {
     return true;
   }
   return false;
+}
+
+function failPendingRequests(): void {
+  for (const [, p] of pendingRequests) {
+    clearTimeout(p.timer);
+    p.resolve(err('EXTENSION_DISCONNECTED', '与本地服务的连接已断开，请重连后重试', true));
+  }
+  pendingRequests.clear();
+}
+
+/** 扩展 -> 服务 RPC（打开编辑器等），带超时与断连兜底 */
+function sendRequest(
+  request: ExtensionRequest,
+  params: Record<string, unknown> = {},
+): Promise<ContentResponse> {
+  if (ws?.readyState !== WebSocket.OPEN || connState !== 'connected') {
+    return Promise.resolve(err('EXTENSION_DISCONNECTED', '未连接本地 MCP 服务（见扩展弹窗）', true));
+  }
+  const id = `req_${++requestSeq}_${Date.now()}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingRequests.delete(id);
+      resolve(err('TIMEOUT', `请求 ${request} 超时`, true));
+    }, REQUEST_TIMEOUT_MS);
+    pendingRequests.set(id, { resolve, timer });
+    ws!.send(JSON.stringify({ kind: 'request', id, request, params }));
+  });
 }
 
 // MV3 Service Worker 可能被回收；alarm 兜底保证重连
@@ -474,6 +520,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const r = await contentCommand(tab.id, { type: 'chat_pick', action: 'start' });
       sendResponse({ ok: r.ok, tabId: tab.id, error: r.error ?? null });
     })();
+    return true;
+  }
+  // 内容脚本：选取面板点了「在编辑器中打开」-> 请求本地服务拉起编辑器
+  if (m.type === 'open-editor') {
+    void sendRequest('open_editor', (m.payload as Record<string, unknown>) ?? {})
+      .then(sendResponse);
+    return true;
+  }
+  if (m.type === 'popup-editor-info') {
+    void sendRequest('editor_info').then(sendResponse);
+    return true;
+  }
+  if (m.type === 'popup-editor-select') {
+    void sendRequest('editor_select', { editor: (m as { editor?: string }).editor }).then(sendResponse);
     return true;
   }
   if (m.type === 'popup-pick') {
