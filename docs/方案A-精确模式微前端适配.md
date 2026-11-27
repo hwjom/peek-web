@@ -135,11 +135,12 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 
 - `examples/qiankun-main`（7100，基座）/ `examples/qiankun-sub`（7101，订单业务）：vite useDevMode 形态。
 - `examples/webpack-single`（7200）：Webpack 单应用。
-- `examples/qiankun-webpack-main`（7210）/ `qiankun-webpack-sub1`（7211，订单）/ `qiankun-webpack-sub2`（7212，库存）：Webpack 完整 ProxySandbox 形态。
+- `examples/qiankun-webpack-main`（7210）/ `qiankun-webpack-sub1`（7211，订单）/ `qiankun-webpack-sub2`（7212，库存）：Webpack 完整 ProxySandbox 形态（对称多应用；旧三方场景用 `?subonly=1` 开关模拟，基座/sub2 源码留有被跳过的接入行）。
+- `examples/qiankun-clean-main`（7220，纯净基座）/ `qiankun-clean-sub-ours`（7221，appId `qc-ours`，唯一接入适配器）/ `qiankun-clean-sub-foreign`（7222，外来子应用）：**真实三方零侵入形态**——基座与外来子应用的源码、webpack 配置、依赖清单均无任何 peek 引用；仅我方子应用一行 install + 一行 webpack 插件。
 
-分支 `feature_qiankun_locator`。启动：各目录 `pnpm dev`，基座页点「加载两个子应用」。
-工作区注册：`workspace_register` 分别注册各 appId（或已写入本地 `~/.peek-web/config.json`）。
-子应用-only / 三方场景复现：访问 `http://localhost:7210/?subonly=1`（基座不装适配器；sub1 为本方子应用，sub2 模拟别家团队未接入）。
+分支 `feature_qiankun_locator`。启动：各目录 `pnpm dev`，基座页点「加载子应用」。
+工作区注册：`workspace_register` 分别注册各 appId（或已写入本地 `~/.peek-web/config.json`）；零侵入形态只需注册 `qc-ours`，基座/外来子应用不注册。
+三方零侵入复现：访问 `http://localhost:7220`（基座 7220 / 我方子应用 7221 / 外来子应用 7222）。旧 `7210/?subonly=1` 为开关模拟版，仅作对照。
 
 ## 8. 子应用-only 模式与 Webpack/Vite 双构建支持
 
@@ -172,8 +173,9 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 | 场景 | 入口 | 结果 |
 |---|---|---|
 | Webpack 单应用 | 7200 | wp-single EXACT CounterPage.jsx:39（门槛不破坏单应用） |
-| 子应用-only（单挂本方子应用） | 7210?subonly=1 | 仅 qkw-sub1 注册；基座元素 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx:52 |
-| 三方（基座 + 外来子应用 + 本子应用） | 7210?subonly=1 | 基座不装、sub2 模拟外来未接入；仅 qkw-sub1 注册；基座与 sub2 元素均 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx |
+| 子应用-only（单挂本方子应用，开关模拟） | 7210?subonly=1 | 仅 qkw-sub1 注册；基座元素 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx:52 |
+| 三方零侵入（干净三工程，权威复现） | 7220 | 仅 qc-ours 注册；基座页头、外来子应用标题与表行均 OWNERSHIP_UNMATCHED；我方标题 EXACT OursPage.jsx:23、表行 :42 |
+| 三方（基座 + 外来子应用 + 本子应用，开关模拟） | 7210?subonly=1 | 基座不装、sub2 模拟外来未接入；仅 qkw-sub1 注册；基座与 sub2 元素均 OWNERSHIP_UNMATCHED；sub1 EXACT OrderPage.jsx |
 | Webpack 多应用 | 7210 | qkw-main / qkw-sub1 / qkw-sub2 各自路由 |
 | Vite 多应用 | 7100 | qk-main / qk-sub（OrderPage.tsx）各自路由 |
 | Vite 单应用独立 | 7101 | qk-sub EXACT OrderPage.tsx:59 |

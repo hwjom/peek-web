@@ -8,6 +8,132 @@ importers:
 
   .: {}
 
+  examples/qiankun-clean-main:
+    dependencies:
+      qiankun:
+        specifier: ^2.10.16
+        version: 2.10.16
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.1
+        version: 18.3.1(react@18.3.1)
+    devDependencies:
+      '@babel/core':
+        specifier: ^7.26.0
+        version: 7.29.13
+      '@babel/preset-env':
+        specifier: ^7.26.0
+        version: 7.29.14(@babel/core@7.29.13)
+      '@babel/preset-react':
+        specifier: ^7.25.9
+        version: 7.29.7(@babel/core@7.29.13)
+      babel-loader:
+        specifier: ^9.2.1
+        version: 9.2.1(@babel/core@7.29.13)(webpack@5.113.0)
+      css-loader:
+        specifier: ^7.1.2
+        version: 7.1.5(webpack@5.113.0)
+      html-webpack-plugin:
+        specifier: ^5.6.3
+        version: 5.6.8(webpack@5.113.0)
+      style-loader:
+        specifier: ^4.0.0
+        version: 4.0.0(webpack@5.113.0)
+      webpack:
+        specifier: ^5.96.1
+        version: 5.113.0(webpack-cli@5.1.4)
+      webpack-cli:
+        specifier: ^5.1.4
+        version: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
+      webpack-dev-server:
+        specifier: ^5.1.0
+        version: 5.2.7(webpack-cli@5.1.4)(webpack@5.113.0)
+
+  examples/qiankun-clean-sub-foreign:
+    dependencies:
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.1
+        version: 18.3.1(react@18.3.1)
+    devDependencies:
+      '@babel/core':
+        specifier: ^7.26.0
+        version: 7.29.13
+      '@babel/preset-env':
+        specifier: ^7.26.0
+        version: 7.29.14(@babel/core@7.29.13)
+      '@babel/preset-react':
+        specifier: ^7.25.9
+        version: 7.29.7(@babel/core@7.29.13)
+      babel-loader:
+        specifier: ^9.2.1
+        version: 9.2.1(@babel/core@7.29.13)(webpack@5.113.0)
+      css-loader:
+        specifier: ^7.1.2
+        version: 7.1.5(webpack@5.113.0)
+      html-webpack-plugin:
+        specifier: ^5.6.3
+        version: 5.6.8(webpack@5.113.0)
+      style-loader:
+        specifier: ^4.0.0
+        version: 4.0.0(webpack@5.113.0)
+      webpack:
+        specifier: ^5.96.1
+        version: 5.113.0(webpack-cli@5.1.4)
+      webpack-cli:
+        specifier: ^5.1.4
+        version: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
+      webpack-dev-server:
+        specifier: ^5.1.0
+        version: 5.2.7(webpack-cli@5.1.4)(webpack@5.113.0)
+
+  examples/qiankun-clean-sub-ours:
+    dependencies:
+      '@peek/dev-adapter-react':
+        specifier: workspace:*
+        version: link:../../packages/dev-adapter-react
+      react:
+        specifier: ^18.3.1
+        version: 18.3.1
+      react-dom:
+        specifier: ^18.3.1
+        version: 18.3.1(react@18.3.1)
+    devDependencies:
+      '@babel/core':
+        specifier: ^7.26.0
+        version: 7.29.13
+      '@babel/preset-env':
+        specifier: ^7.26.0
+        version: 7.29.14(@babel/core@7.29.13)
+      '@babel/preset-react':
+        specifier: ^7.25.9
+        version: 7.29.7(@babel/core@7.29.13)
+      babel-loader:
+        specifier: ^9.2.1
+        version: 9.2.1(@babel/core@7.29.13)(webpack@5.113.0)
+      css-loader:
+        specifier: ^7.1.2
+        version: 7.1.5(webpack@5.113.0)
+      html-webpack-plugin:
+        specifier: ^5.6.3
+        version: 5.6.8(webpack@5.113.0)
+      style-loader:
+        specifier: ^4.0.0
+        version: 4.0.0(webpack@5.113.0)
+      webpack:
+        specifier: ^5.96.1
+        version: 5.113.0(webpack-cli@5.1.4)
+      webpack-cli:
+        specifier: ^5.1.4
+        version: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
+      webpack-dev-server:
+        specifier: ^5.1.0
+        version: 5.2.7(webpack-cli@5.1.4)(webpack@5.113.0)
+
   examples/qiankun-main:
     dependencies:
       '@peek/dev-adapter-react':
@@ -105,7 +231,7 @@ importers:
         version: 4.0.0(webpack@5.113.0)
       webpack:
         specifier: ^5.96.1
-        version: 5.113.0(webpack-cli@5.1.4)
+        version: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
       webpack-cli:
         specifier: ^5.1.4
         version: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
@@ -148,7 +274,7 @@ importers:
         version: 4.0.0(webpack@5.113.0)
       webpack:
         specifier: ^5.96.1
-        version: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+        version: 5.113.0(webpack-cli@5.1.4)
       webpack-cli:
         specifier: ^5.1.4
         version: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
@@ -4831,17 +4957,17 @@ snapshots:
 
   '@webpack-cli/configtest@2.1.1(webpack-cli@5.1.4)(webpack@5.113.0)':
     dependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
       webpack-cli: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
 
   '@webpack-cli/info@2.0.2(webpack-cli@5.1.4)(webpack@5.113.0)':
     dependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
       webpack-cli: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
 
   '@webpack-cli/serve@2.0.5(webpack-cli@5.1.4)(webpack-dev-server@5.2.7)(webpack@5.113.0)':
     dependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
       webpack-cli: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
     optionalDependencies:
       webpack-dev-server: 5.2.7(webpack-cli@5.1.4)(webpack@5.113.0)
@@ -4900,7 +5026,7 @@ snapshots:
       '@babel/core': 7.29.13
       find-cache-dir: 4.0.0
       schema-utils: 4.8.5(webpack@5.113.0)
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
 
   babel-plugin-polyfill-corejs2@0.4.17(@babel/core@7.29.13):
     dependencies:
@@ -5131,7 +5257,7 @@ snapshots:
       postcss-value-parser: 4.2.0
       semver: 7.8.6
     optionalDependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
 
   css-select@4.3.0:
     dependencies:
@@ -5552,7 +5678,7 @@ snapshots:
       pretty-error: 4.0.0
       tapable: 2.3.4
     optionalDependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
 
   htmlparser2@10.1.0:
     dependencies:
@@ -6178,7 +6304,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       ajv-keywords: 5.1.0(ajv@8.20.0)
     optionalDependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
 
   select-hose@2.0.0: {}
 
@@ -6353,7 +6479,7 @@ snapshots:
 
   style-loader@4.0.0(webpack@5.113.0):
     dependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
 
   supports-color@8.1.1:
     dependencies:
@@ -6478,7 +6604,7 @@ snapshots:
       import-local: 3.2.0
       interpret: 3.1.1
       rechoir: 0.8.0
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
       webpack-merge: 5.10.0
     optionalDependencies:
       webpack-dev-server: 5.2.7(webpack-cli@5.1.4)(webpack@5.113.0)
@@ -6492,7 +6618,7 @@ snapshots:
       range-parser: 1.3.0
       schema-utils: 4.8.5(webpack@5.113.0)
     optionalDependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
 
   webpack-dev-server@5.2.7(webpack-cli@5.1.4)(webpack@5.113.0):
     dependencies:
@@ -6525,7 +6651,7 @@ snapshots:
       webpack-dev-middleware: 7.4.6(webpack@5.113.0)
       ws: 8.23.0
     optionalDependencies:
-      webpack: 5.113.0(postcss@8.5.34)(webpack-cli@5.1.4)
+      webpack: 5.113.0(webpack-cli@5.1.4)
       webpack-cli: 5.1.4(webpack-dev-server@5.2.7)(webpack@5.113.0)
     transitivePeerDependencies:
       - bufferutil
