@@ -23,6 +23,11 @@ export type ErrorCode =
   | 'ADAPTER_NOT_FOUND'
   | 'WORKSPACE_NOT_FOUND'
   | 'EDITOR_LAUNCH_FAILED'
+  | 'SCREENSHOT_FAILED'
+  | 'SNAPSHOT_FAILED'
+  | 'NAVIGATION_FAILED'
+  | 'HOST_NOT_ALLOWED'
+  | 'CONSOLE_NOT_STARTED'
   | 'INTERNAL_ERROR';
 
 export interface ToolError {
@@ -246,6 +251,65 @@ export interface ImageItem {
   availability: 'fetchable' | 'needs-browser' | 'unavailable';
 }
 
+// ---------------- 截图 / 快照 / 控制台 ----------------
+
+/** 截图命令返回（base64 像素，服务端按工具决定内联或落盘） */
+export interface ScreenshotResult {
+  base64: string;
+  format: 'png' | 'jpeg';
+  fullPage: boolean;
+  tabId: number;
+  url: string;
+  title: string;
+  width: number | null;
+  height: number | null;
+}
+
+/** a11y 快照节点（精简后的无障碍树） */
+export interface SnapshotNode {
+  ref: string;
+  role: string;
+  name: string;
+  value: string | null;
+  description: string | null;
+  /** 桥接回内容脚本 elementId 体系；无法桥接时为 null */
+  elementId: string | null;
+  depth: number;
+  ignored: boolean;
+  properties: Record<string, unknown>;
+}
+
+export interface SnapshotResult {
+  tabId: number;
+  documentToken: string;
+  url: string;
+  title: string;
+  nodes: SnapshotNode[];
+  /** 缩进文本树，便于 AI 直接阅读 */
+  tree: string;
+  total: number;
+  truncated: boolean;
+}
+
+/** 控制台条目（Runtime.consoleAPICalled / exceptionThrown / Log.entryAdded 归一） */
+export interface ConsoleEntry {
+  seq: number;
+  source: 'console' | 'exception' | 'log';
+  level: 'log' | 'info' | 'warn' | 'error' | 'debug' | 'verbose';
+  text: string;
+  url: string | null;
+  lineNumber: number | null;
+  timestamp: number;
+}
+
+/** 页面坐标 rect（视口 rect + 滚动偏移），供截图 clip 使用 */
+export interface PageRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /** 扩展 -> 服务 */
 export interface HelloMsg {
   kind: 'hello';
@@ -313,7 +377,15 @@ export type ExtensionCommand =
   | 'locator_highlight_clear'
   | 'locator_highlight_selector'
   | 'chat_pick'
-  | 'chat_reply';
+  | 'chat_reply'
+  | 'page_screenshot'
+  | 'page_snapshot'
+  | 'page_navigate'
+  | 'page_wait_for'
+  | 'page_rect'
+  | 'console_start'
+  | 'console_read'
+  | 'console_stop';
 
 export type BridgeMessage =
   | HelloMsg
@@ -345,7 +417,10 @@ export interface ContentRequest {
     | 'locator_highlight_selector'
     | 'chat_pick'
     | 'chat_reply'
-    | 'chat_message_status';
+    | 'chat_message_status'
+    | 'page_wait_for'
+    | 'page_rect'
+    | 'snapshot_collect';
   [key: string]: unknown;
 }
 

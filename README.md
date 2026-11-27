@@ -107,6 +107,15 @@ AI ──reply_to_user──> 页面对话面板展示回复（面板关闭则�
 7. `image_list` → `image_export` 到指定目录，核对 manifest.json
 8. 异常路径：未授权操作、未连接调用、导航后旧 elementId、抓包前已发生的请求
 
+### 新增命令（截图 / 快照 / 导航 / 等待 / 控制台）
+
+9. `page_screenshot`（视口）→ 内联图片；`fullPage=true` 整页（DPR1）；`elementId`/`selector` 元素截图；超 1MB 应报错指引 export
+10. `page_screenshot_export` → 产物目录落盘，核对 artifacts 路径与尺寸；`directory` 自定义目录
+11. `page_snapshot` → a11y 树 + ref；节点 elementId 可直接 `dom_read`/`dom_action`；确认页面残留 `data-peek-snap` 已清理
+12. 授权后 `page_navigate`（http(s)）→ 等待加载完成；`page_wait_for`（selector/text）→ 命中与超时两条路径
+13. `console_start` → 页面制造 console/异常 → `console_read`（level 过滤、cursor 续读）→ `console_stop`
+14. 共存与回收：抓包中截图/快照不中断抓包；console 与 network 同开同关，调试提示条随最后一个会话释放消失；DevTools 占用 → DEBUGGER_CONFLICT
+
 ## 双向源码定位（开发态）
 
 页面 ⇄ 源码的双向定位，依赖页面接入开发态适配器（当前支持 **React 18 + 开发构建**；React 19 移除了 `fiber._debugSource`，暂不支持）。

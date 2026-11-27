@@ -245,6 +245,71 @@ function init(): void {
         };
       }
 
+      case 'page_wait_for': {
+        const timeoutMs = (r.timeoutMs as number) ?? 10_000;
+        const selector = r.selector as string | undefined;
+        const text = r.text as string | undefined;
+        const state = (r.state as string) ?? 'visible';
+        if (!selector && !text) return err('INVALID_ARGUMENT', '需要 selector 或 text 之一');
+        const start = Date.now();
+        const check = (): boolean => {
+          if (selector) {
+            let node: Element | null = null;
+            try { node = document.querySelector(selector); } catch { return false; }
+            if (!node) return false;
+            if (state === 'attached') return true;
+            const b = node.getBoundingClientRect();
+            const style = window.getComputedStyle(node);
+            return b.width > 0 && b.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+          }
+          return (document.body?.innerText ?? '').includes(text as string);
+        };
+        if (check()) return { ok: true, data: { matched: true, elapsedMs: Date.now() - start, documentToken } };
+        const matched = await new Promise<boolean>((resolve) => {
+          let done = false;
+          const finish = (v: boolean) => {
+            if (done) return;
+            done = true;
+            observer.disconnect();
+            clearTimeout(timer);
+            resolve(v);
+          };
+          const observer = new MutationObserver(() => { if (check()) finish(true); });
+          observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true });
+          const timer = setTimeout(() => finish(false), timeoutMs);
+        });
+        if (!matched) return err('TIMEOUT', `等待 ${timeoutMs}ms 未满足条件（selector=${selector ?? ''} text=${text ?? ''}）`);
+        return { ok: true, data: { matched: true, elapsedMs: Date.now() - start, documentToken } };
+      }
+
+      case 'page_rect': {
+        const resolved = resolveElement(r);
+        if ('error' in resolved) return resolved.error;
+        const b = resolved.el.getBoundingClientRect();
+        return {
+          ok: true,
+          data: { x: b.x + window.scrollX, y: b.y + window.scrollY, width: b.width, height: b.height, documentToken },
+        };
+      }
+
+      case 'snapshot_collect': {
+        const map: Record<string, string> = {};
+        const marked = document.querySelectorAll('[data-peek-snap]');
+        for (const node of Array.from(marked)) {
+          const ref = node.getAttribute('data-peek-snap');
+          node.removeAttribute('data-peek-snap');
+          if (!ref) continue;
+          const elementId = `el_${++counter}`;
+          registry.set(elementId, node);
+          map[ref] = elementId;
+        }
+        if (registry.size > 3000) {
+          const keys = [...registry.keys()].slice(0, 1000);
+          keys.forEach((k) => registry.delete(k));
+        }
+        return { ok: true, data: { map, documentToken } };
+      }
+
       case 'image_dom_list': {
         const items: ImageItem[] = [];
         const seen = new Set<string>();

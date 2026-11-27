@@ -5,7 +5,11 @@ import type {
   ContentResponse,
   ExtensionCommand,
   ExtensionRequest,
+  ConsoleEntry,
   NetworkRequestSummary,
+  ScreenshotResult,
+  SnapshotNode,
+  SnapshotResult,
   TabTarget,
   ToolError,
 } from '@peek/protocol';
@@ -25,6 +29,65 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 const captures = new Map<number, string>();
 /** captureId -> requestId -> 本地摘要（用于计算 duration 等） */
 const localSummaries = new Map<string, Map<string, NetworkRequestSummary>>();
+
+/** tabId -> 调试会话持有者集合（network / console / 临时命令共存，引用计数归零才 detach） */
+const debugHolders = new Map<number, Set<string>>();
+/** tabId -> 控制台缓冲（console_start 开启） */
+const consoleBuffers = new Map<number, ConsoleEntry[]>();
+const consoleSeq = new Map<number, number>();
+const MAX_CONSOLE_ENTRIES = 1000;
+let transientSeq = 0;
+
+async function acquireDebugger(tabId: number, holder: string): Promise<ToolError | null> {
+  let set = debugHolders.get(tabId);
+  const first = !set || set.size === 0;
+  if (!set) { set = new Set(); debugHolders.set(tabId, set); }
+  set.add(holder);
+  if (first) {
+    try {
+      await chrome.debugger.attach({ tabId }, '1.3');
+    } catch (e) {
+      set.delete(holder);
+      if (set.size === 0) debugHolders.delete(tabId);
+      return {
+        code: 'DEBUGGER_CONFLICT',
+        message: `无法附加调试器（可能已被 DevTools 或其他扩展占用）：${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  }
+  return null;
+}
+
+async function releaseDebugger(tabId: number, holder: string): Promise<void> {
+  const set = debugHolders.get(tabId);
+  if (!set) return;
+  set.delete(holder);
+  if (set.size === 0) {
+    debugHolders.delete(tabId);
+    await chrome.debugger.detach({ tabId }).catch(() => undefined);
+  }
+}
+
+type CdpSend = (method: string, params?: Record<string, unknown>) => Promise<any>;
+
+/** 临时调试会话：复用已有会话（如抓包中），否则 attach，结束按引用计数 release */
+async function withDebugger<T>(
+  tabId: number,
+  fn: (send: CdpSend) => Promise<T>,
+): Promise<{ ok: true; data: T } | { ok: false; error: ToolError }> {
+  const holder = `tmp_${++transientSeq}`;
+  const denied = await acquireDebugger(tabId, holder);
+  if (denied) return { ok: false, error: denied };
+  const send: CdpSend = (method, params = {}) =>
+    chrome.debugger.sendCommand({ tabId }, method, params) as Promise<any>;
+  try {
+    return { ok: true, data: await fn(send) };
+  } catch (e) {
+    return { ok: false, error: { code: 'INTERNAL_ERROR', message: e instanceof Error ? e.message : String(e) } };
+  } finally {
+    await releaseDebugger(tabId, holder);
+  }
+}
 
 /** 扩展 -> 服务 RPC 的等待队列 */
 interface PendingRequest {
@@ -376,6 +439,33 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       return contentCommand(tabId!, { type: 'chat_pick', action: p.action ?? 'start' });
     case 'chat_reply':
       return contentCommand(tabId!, { type: 'chat_reply', text: p.text });
+    case 'page_screenshot':
+      return takeScreenshot(tabId!, p);
+    case 'page_snapshot':
+      return takeSnapshot(tabId!, p);
+    case 'page_navigate': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      const url = p.url as string;
+      if (!/^https?:\/\//i.test(url ?? '')) return err('INVALID_ARGUMENT', 'url 必须为 http(s) 地址');
+      return navigateTab(tabId!, url, (p.timeoutMs as number) ?? 20_000);
+    }
+    case 'page_wait_for':
+      return contentCommand(tabId!, { type: 'page_wait_for', ...p });
+    case 'page_rect':
+      return contentCommand(tabId!, { type: 'page_rect', ...p });
+    case 'console_start': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return startConsole(tabId!);
+    }
+    case 'console_read':
+      return readConsole(
+        tabId!, p.level as string | undefined,
+        (p.limit as number) ?? 100, p.cursor ? Number(p.cursor) : 0,
+      );
+    case 'console_stop':
+      return stopConsole(tabId!);
     default:
       return err('INVALID_ARGUMENT', `未知命令: ${command}`);
   }
@@ -413,15 +503,12 @@ async function startCapture(tabId: number, captureId: string, reload: boolean): 
   if (captures.has(tabId)) {
     return { ok: true, data: { captureId: captures.get(tabId), alreadyActive: true } };
   }
-  try {
-    await chrome.debugger.attach({ tabId }, '1.3');
-  } catch (e) {
-    return err('DEBUGGER_CONFLICT', `无法附加调试器（可能已被 DevTools 或其他扩展占用）：${e instanceof Error ? e.message : String(e)}`);
-  }
+  const denied = await acquireDebugger(tabId, 'network');
+  if (denied) return { ok: false, error: denied };
   try {
     await chrome.debugger.sendCommand({ tabId }, 'Network.enable');
   } catch (e) {
-    await chrome.debugger.detach({ tabId }).catch(() => undefined);
+    await releaseDebugger(tabId, 'network');
     return err('INTERNAL_ERROR', `Network.enable 失败：${e instanceof Error ? e.message : String(e)}`);
   }
   captures.set(tabId, captureId);
@@ -434,16 +521,18 @@ async function stopCapture(tabId: number, reason: string): Promise<ContentRespon
   const captureId = captures.get(tabId);
   captures.delete(tabId);
   if (captureId) localSummaries.delete(captureId);
-  try {
-    await chrome.debugger.detach({ tabId });
-  } catch { /* 已经断开 */ }
+  await releaseDebugger(tabId, 'network');
   if (captureId) sendEvent('capture-stopped', { captureId, tabId, reason });
   return { ok: true, data: { captureId: captureId ?? null, stopped: true } };
 }
 
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId;
-  if (tabId === undefined || !captures.has(tabId)) return;
+  if (tabId === undefined) return;
+  debugHolders.delete(tabId);
+  consoleBuffers.delete(tabId);
+  consoleSeq.delete(tabId);
+  if (!captures.has(tabId)) return;
   const captureId = captures.get(tabId)!;
   captures.delete(tabId);
   localSummaries.delete(captureId);
@@ -451,6 +540,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  debugHolders.delete(tabId);
+  consoleBuffers.delete(tabId);
+  consoleSeq.delete(tabId);
   if (captures.has(tabId)) {
     const captureId = captures.get(tabId)!;
     captures.delete(tabId);
@@ -467,6 +559,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId === undefined) return;
+  if (consoleBuffers.has(tabId)) handleConsoleEvent(tabId, method, (params ?? {}) as Record<string, any>);
   const captureId = captures.get(tabId);
   if (!captureId) return;
   const summaries = localSummaries.get(captureId)!;
@@ -557,6 +650,232 @@ async function getNetworkBodies(
     }
   }
   return { ok: true, data: out };
+}
+
+// ---------------- 截图 ----------------
+
+async function takeScreenshot(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const format: 'png' | 'jpeg' = p.format === 'jpeg' ? 'jpeg' : 'png';
+  const fullPage = Boolean(p.fullPage);
+  const clipIn = p.clip as { x: number; y: number; width: number; height: number; scale?: number } | undefined;
+  const r = await withDebugger(tabId, async (send) => {
+    const metrics = await send('Page.getLayoutMetrics');
+    let clip = clipIn;
+    let width: number | null = null;
+    let height: number | null = null;
+    if (fullPage) {
+      const cs = metrics.cssContentSize ?? metrics.contentSize;
+      const scale = (p.scale as number) ?? 1;
+      clip = { x: 0, y: 0, width: cs.width, height: cs.height, scale };
+      width = Math.round(cs.width * scale);
+      height = Math.round(cs.height * scale);
+    } else if (clip) {
+      const scale = clip.scale ?? 1;
+      width = Math.round(clip.width * scale);
+      height = Math.round(clip.height * scale);
+    } else {
+      const lv = metrics.cssLayoutViewport ?? metrics.layoutViewport;
+      const dpr = (await send('Runtime.evaluate', { expression: 'window.devicePixelRatio', returnByValue: true }))?.result?.value ?? 1;
+      width = Math.round(lv.clientWidth * dpr);
+      height = Math.round(lv.clientHeight * dpr);
+    }
+    const params: Record<string, unknown> = { format, captureBeyondViewport: fullPage || Boolean(clip) };
+    if (format === 'jpeg' && p.quality !== undefined) params.quality = p.quality;
+    if (clip) params.clip = clip;
+    const res = await send('Page.captureScreenshot', params);
+    return { base64: res.data as string, width, height };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'SCREENSHOT_FAILED', message: r.error.message } };
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const data: ScreenshotResult = {
+    base64: r.data.base64, format, fullPage, tabId,
+    url: tab?.url ?? '', title: tab?.title ?? '',
+    width: r.data.width, height: r.data.height,
+  };
+  return { ok: true, data };
+}
+
+// ---------------- a11y 快照 ----------------
+
+async function takeSnapshot(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const maxNodes = (p.maxNodes as number) ?? 300;
+  const r = await withDebugger(tabId, async (send) => {
+    const res = await send('Accessibility.getFullAXTree');
+    return (res.nodes ?? []) as any[];
+  });
+  if (!r.ok) return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: r.error.message } };
+  const axNodes = r.data;
+  const byId = new Map<string, any>();
+  for (const n of axNodes) byId.set(n.nodeId, n);
+  const depthOf = (n: any): number => {
+    let d = 0; let cur = n; const seen = new Set<string>();
+    while (cur.parentId && byId.has(cur.parentId) && !seen.has(cur.parentId)) {
+      seen.add(cur.parentId); cur = byId.get(cur.parentId); d++;
+    }
+    return d;
+  };
+  const meaningful = axNodes.filter((n) => !n.ignored && n.role?.value && n.role.value !== 'none');
+  const selected = meaningful.slice(0, maxNodes);
+  const truncated = meaningful.length > maxNodes;
+
+  const nodes: SnapshotNode[] = [];
+  const marks: { ref: string; backendDOMNodeId: number }[] = [];
+  let i = 0;
+  for (const n of selected) {
+    const ref = `s${++i}`;
+    const properties: Record<string, unknown> = {};
+    for (const pr of (n.properties ?? [])) properties[pr.name] = pr.value?.value;
+    nodes.push({
+      ref,
+      role: n.role?.value ?? 'generic',
+      name: n.name?.value ?? '',
+      value: n.value?.value ?? null,
+      description: n.description?.value ?? null,
+      elementId: null,
+      depth: depthOf(n),
+      ignored: false,
+      properties,
+    });
+    if (n.backendDOMNodeId) marks.push({ ref, backendDOMNodeId: n.backendDOMNodeId });
+  }
+
+  // 桥接：给 DOM 节点打临时标记 -> 内容脚本注册成 elementId 并清理标记
+  if (marks.length) {
+    await withDebugger(tabId, async (send) => {
+      for (const m of marks) {
+        try {
+          const { object } = await send('DOM.resolveNode', { backendNodeId: m.backendDOMNodeId });
+          if (!object?.objectId) continue;
+          await send('Runtime.callFunctionOn', {
+            objectId: object.objectId,
+            functionDeclaration: 'function(ref){ this.setAttribute("data-peek-snap", ref); }',
+            arguments: [{ value: m.ref }],
+          });
+        } catch { /* 节点已失效：跳过桥接 */ }
+      }
+    });
+    const collected = await contentCommand(tabId, { type: 'snapshot_collect' });
+    if (collected.ok) {
+      const map = (collected.data as { map: Record<string, string> }).map ?? {};
+      for (const node of nodes) if (map[node.ref]) node.elementId = map[node.ref];
+    }
+  }
+
+  const tree = nodes
+    .map((n) => `${'  '.repeat(n.depth)}- ${n.role}${n.name ? ` "${n.name}"` : ''} [ref=${n.ref}]${n.elementId ? ` [elementId=${n.elementId}]` : ''}`)
+    .join('\n');
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const ping = await sendToContent(tabId, { type: 'ping' });
+  const documentToken = ping.ok ? ((ping.data as { documentToken?: string }).documentToken ?? '') : '';
+  const data: SnapshotResult = {
+    tabId, documentToken, url: tab?.url ?? '', title: tab?.title ?? '',
+    nodes, tree, total: nodes.length, truncated,
+  };
+  return { ok: true, data };
+}
+
+// ---------------- 页面导航 ----------------
+
+function navigateTab(tabId: number, url: string, timeoutMs: number): Promise<ContentResponse> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: ContentResponse) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve(r);
+    };
+    const listener = (updatedId: number, info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => {
+      if (updatedId === tabId && info.status === 'complete') {
+        finish({ ok: true, data: { tabId, url: tab?.url ?? url, navigated: true } });
+      }
+    };
+    const timer = setTimeout(
+      () => finish(err('TIMEOUT', `页面在 ${timeoutMs}ms 内未完成加载`, true)),
+      timeoutMs,
+    );
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.update(tabId, { url }).catch((e) => finish(err('NAVIGATION_FAILED', String(e))));
+  });
+}
+
+// ---------------- 控制台采集 ----------------
+
+async function startConsole(tabId: number): Promise<ContentResponse> {
+  if (consoleBuffers.has(tabId)) return { ok: true, data: { tabId, alreadyActive: true } };
+  const denied = await acquireDebugger(tabId, 'console');
+  if (denied) return { ok: false, error: denied };
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable');
+    await chrome.debugger.sendCommand({ tabId }, 'Log.enable');
+  } catch (e) {
+    await releaseDebugger(tabId, 'console');
+    return err('INTERNAL_ERROR', `控制台启用失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+  consoleBuffers.set(tabId, []);
+  consoleSeq.set(tabId, 0);
+  return { ok: true, data: { tabId, started: true } };
+}
+
+function readConsole(tabId: number, level: string | undefined, limit: number, sinceSeq: number): ContentResponse {
+  const buf = consoleBuffers.get(tabId);
+  if (!buf) return err('CONSOLE_NOT_STARTED', '该标签页未开启控制台采集，请先 console_start');
+  const items = buf.filter((e) => (level ? e.level === level : true) && e.seq > sinceSeq);
+  const page = items.slice(0, limit);
+  const nextCursor = page.length ? String(page[page.length - 1].seq) : null;
+  return { ok: true, data: { tabId, active: true, total: items.length, entries: page, nextCursor } };
+}
+
+async function stopConsole(tabId: number): Promise<ContentResponse> {
+  const had = consoleBuffers.has(tabId);
+  consoleBuffers.delete(tabId);
+  consoleSeq.delete(tabId);
+  await releaseDebugger(tabId, 'console');
+  return { ok: true, data: { tabId, stopped: had } };
+}
+
+function normalizeLevel(l: string): ConsoleEntry['level'] {
+  const map: Record<string, ConsoleEntry['level']> = {
+    warning: 'warn', verbose: 'verbose', debug: 'debug', info: 'info', error: 'error', log: 'log',
+  };
+  return map[l] ?? 'log';
+}
+
+function pushConsole(tabId: number, entry: Omit<ConsoleEntry, 'seq'>): void {
+  const buf = consoleBuffers.get(tabId);
+  if (!buf) return;
+  const seq = (consoleSeq.get(tabId) ?? 0) + 1;
+  consoleSeq.set(tabId, seq);
+  buf.push({ seq, ...entry });
+  if (buf.length > MAX_CONSOLE_ENTRIES) buf.splice(0, buf.length - MAX_CONSOLE_ENTRIES);
+}
+
+function handleConsoleEvent(tabId: number, method: string, p: Record<string, any>): void {
+  if (method === 'Runtime.consoleAPICalled') {
+    const args = (p.args ?? []) as any[];
+    const text = args
+      .map((a) => (a.value !== undefined ? String(a.value) : (a.description ?? a.unserializableValue ?? `[${a.type}]`)))
+      .join(' ');
+    const frame = p.stackTrace?.callFrames?.[0];
+    pushConsole(tabId, {
+      source: 'console', level: normalizeLevel(p.type ?? 'log'), text,
+      url: frame?.url ?? null, lineNumber: frame?.lineNumber ?? null, timestamp: p.timestamp ?? Date.now(),
+    });
+  } else if (method === 'Runtime.exceptionThrown') {
+    const d = p.exceptionDetails ?? {};
+    pushConsole(tabId, {
+      source: 'exception', level: 'error',
+      text: d.exception?.description ?? d.text ?? 'Uncaught exception',
+      url: d.url ?? null, lineNumber: d.lineNumber ?? null, timestamp: p.timestamp ?? Date.now(),
+    });
+  } else if (method === 'Log.entryAdded') {
+    const e = p.entry ?? {};
+    pushConsole(tabId, {
+      source: 'log', level: normalizeLevel(e.level ?? 'log'), text: e.text ?? '',
+      url: e.url ?? null, lineNumber: e.lineNumber ?? null, timestamp: e.timestamp ?? Date.now(),
+    });
+  }
 }
 
 // ---------------- Popup 消息 ----------------

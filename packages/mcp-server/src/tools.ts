@@ -1,11 +1,13 @@
 import { z } from 'zod';
-import { existsSync, statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { isAbsolute, resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {
   ElementSourceInfo,
   ErrorCode,
   ImageItem,
+  PageRect,
+  ScreenshotResult,
   SourceLocation,
   ToolResult,
 } from '@peek/protocol';
@@ -19,6 +21,8 @@ import { detectEditors, launchEditor, resolveWorkspacePath } from './editor.js';
 
 const DEFAULT_HTML_CHARS = 50_000;
 const DEFAULT_BODY_CHARS = 30_000;
+/** 内联截图体积上限（解码后字节）；超限改用 page_screenshot_export */
+const INLINE_MAX_BYTES = 1_000_000;
 
 function ok<T>(data: T, extra: Omit<Partial<ToolResult>, 'ok' | 'data'> = {}): ToolResult<T> {
   return { ok: true, data, ...extra };
@@ -536,6 +540,217 @@ export function registerTools(
       const succeeded = results.filter((r) => r.success && r.filePath).length;
       const failed = results.filter((r) => !r.success).length;
       return toMcp(ok({ directory, succeeded, failed, results, manifestPath }));
+    },
+  );
+
+  // ---------- 截图 / 快照 / 导航 / 等待 / 控制台 ----------
+
+  interface ShotOpts {
+    format?: 'png' | 'jpeg';
+    quality?: number;
+    fullPage?: boolean;
+    scale?: number;
+    elementId?: string;
+    selector?: string;
+  }
+
+  async function runScreenshot(tabId: number, opts: ShotOpts): Promise<ToolResult<ScreenshotResult>> {
+    let clip: { x: number; y: number; width: number; height: number; scale: number } | undefined;
+    if (opts.elementId || opts.selector) {
+      const rr = await bridge.sendCommand('page_rect', {
+        tabId, elementId: opts.elementId, selector: opts.selector,
+      });
+      if (!rr.ok) return rr as ToolResult<ScreenshotResult>;
+      const rc = rr.data as PageRect;
+      clip = { x: rc.x, y: rc.y, width: rc.width, height: rc.height, scale: 1 };
+    }
+    const r = await bridge.sendCommand('page_screenshot', {
+      tabId,
+      format: opts.format,
+      quality: opts.quality,
+      fullPage: opts.fullPage,
+      scale: opts.scale,
+      clip,
+    });
+    return r as ToolResult<ScreenshotResult>;
+  }
+
+  function shotMeta(d: ScreenshotResult, bytes: number) {
+    return {
+      tabId: d.tabId, url: d.url, title: d.title, format: d.format,
+      fullPage: d.fullPage, width: d.width, height: d.height, bytes,
+    };
+  }
+
+  server.registerTool(
+    'page_screenshot',
+    {
+      description:
+        '截取页面像素并以 base64 图片内联返回（给 AI 当轮看画面，主路径）。读取类免授权。支持视口 / 整页 fullPage / 元素 elementId|selector。整页按 DPR1 输出控体积；超过内联上限会报错，请改用 page_screenshot_export。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        format: z.enum(['png', 'jpeg']).optional().describe('默认 png'),
+        quality: z.number().optional().describe('仅 jpeg，0-100，默认 80'),
+        fullPage: z.boolean().optional(),
+        elementId: z.string().optional().describe('元素截图，引用 dom_query 的 elementId'),
+        selector: z.string().optional().describe('元素截图，CSS 选择器（与 elementId 二选一）'),
+      },
+    },
+    async ({ tabId, format, quality, fullPage, elementId, selector }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await runScreenshot(t.tabId, {
+        format, quality, fullPage, scale: fullPage ? 1 : undefined, elementId, selector,
+      });
+      if (!r.ok || !r.data) return toMcp(r);
+      const d = r.data;
+      const bytes = Buffer.from(d.base64, 'base64');
+      if (bytes.byteLength > INLINE_MAX_BYTES) {
+        return toMcp(fail(
+          'SCREENSHOT_FAILED',
+          `截图 ${bytes.byteLength} 字节超过内联上限 ${INLINE_MAX_BYTES}。请改用 page_screenshot_export 落盘，或缩小范围（视口 / 元素）。`,
+        ));
+      }
+      return {
+        content: [
+          { type: 'image' as const, data: d.base64, mimeType: d.format === 'jpeg' ? 'image/jpeg' : 'image/png' },
+          { type: 'text' as const, text: JSON.stringify(ok(shotMeta(d, bytes.byteLength))) },
+        ],
+        isError: false,
+      };
+    },
+  );
+
+  server.registerTool(
+    'page_screenshot_export',
+    {
+      description:
+        '截图落盘到本机目录，返回文件路径与元信息（留档 / 交付）。读取类免授权。整页保留原始 DPR。默认存产物目录，可用 directory 指定绝对路径。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        format: z.enum(['png', 'jpeg']).optional(),
+        quality: z.number().optional(),
+        fullPage: z.boolean().optional(),
+        elementId: z.string().optional(),
+        selector: z.string().optional(),
+        directory: z.string().optional().describe('导出目录（绝对路径），默认产物目录'),
+      },
+    },
+    async ({ tabId, format, quality, fullPage, elementId, selector, directory }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await runScreenshot(t.tabId, { format, quality, fullPage, elementId, selector });
+      if (!r.ok || !r.data) return toMcp(r);
+      const d = r.data;
+      const bytes = Buffer.from(d.base64, 'base64');
+      const mime = d.format === 'jpeg' ? 'image/jpeg' : 'image/png';
+      const ext = d.format === 'jpeg' ? 'jpg' : 'png';
+      const dir = directory ? resolve(directory) : config.artifactsDir;
+      mkdirSync(dir, { recursive: true });
+      const artifact = saveArtifact(dir, `screenshot-${t.tabId}-${Date.now()}.${ext}`, bytes, mime);
+      return toMcp(ok(shotMeta(d, bytes.byteLength), { artifacts: [artifact] }));
+    },
+  );
+
+  server.registerTool(
+    'page_snapshot',
+    {
+      description:
+        '一次调用获取整页 a11y 语义快照（role + name + ref 的缩进树），节点桥接回 elementId，可直接用于 dom_read / dom_action / 源码定位。读取类免授权。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        maxNodes: z.number().optional().describe('节点上限，默认 300'),
+      },
+    },
+    async ({ tabId, maxNodes }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(await bridge.sendCommand('page_snapshot', { tabId: t.tabId, maxNodes }));
+    },
+  );
+
+  server.registerTool(
+    'page_navigate',
+    {
+      description:
+        '导航标签页到指定 http(s) URL 并等待加载完成。修改类，需先在扩展弹窗授权该标签页。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        url: z.string().describe('目标 http(s) 地址'),
+        timeoutMs: z.number().optional().describe('加载等待上限，默认 20000'),
+      },
+    },
+    async ({ tabId, url, timeoutMs }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(await bridge.sendCommand('page_navigate', { tabId: t.tabId, url, timeoutMs }));
+    },
+  );
+
+  server.registerTool(
+    'page_wait_for',
+    {
+      description:
+        '等待页面满足条件：selector 出现（visible/attached）或 text 出现在正文。读取类免授权。超时返回 TIMEOUT。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        selector: z.string().optional(),
+        text: z.string().optional(),
+        state: z.enum(['visible', 'attached']).optional().describe('默认 visible'),
+        timeoutMs: z.number().optional().describe('默认 10000'),
+      },
+    },
+    async ({ tabId, selector, text, state, timeoutMs }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      if (!selector && !text) return toMcp(fail('INVALID_ARGUMENT', '需要 selector 或 text 之一'));
+      return toMcp(await bridge.sendCommand('page_wait_for', { tabId: t.tabId, selector, text, state, timeoutMs }));
+    },
+  );
+
+  server.registerTool(
+    'console_start',
+    {
+      description:
+        '开启标签页控制台采集（Runtime/Log 缓冲）。修改类，需授权。会显示 Chrome 调试提示条，与抓包可共存。',
+      inputSchema: { tabId: z.number().optional() },
+    },
+    async ({ tabId }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(await bridge.sendCommand('console_start', { tabId: t.tabId }));
+    },
+  );
+
+  server.registerTool(
+    'console_read',
+    {
+      description:
+        '读取已采集的控制台条目（console / 异常 / 浏览器日志），可按 level 过滤、cursor 续读。需先 console_start。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        level: z.enum(['log', 'info', 'warn', 'error', 'debug', 'verbose']).optional(),
+        limit: z.number().optional().describe('默认 100'),
+        cursor: z.string().optional().describe('上次返回的 nextCursor（seq）'),
+      },
+    },
+    async ({ tabId, level, limit, cursor }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(await bridge.sendCommand('console_read', { tabId: t.tabId, level, limit, cursor }));
+    },
+  );
+
+  server.registerTool(
+    'console_stop',
+    {
+      description: '停止标签页控制台采集并释放调试会话（不影响仍在进行的抓包）。',
+      inputSchema: { tabId: z.number().optional() },
+    },
+    async ({ tabId }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      return toMcp(await bridge.sendCommand('console_stop', { tabId: t.tabId }));
     },
   );
 
