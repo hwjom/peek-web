@@ -145,20 +145,29 @@ export function installPeekReactAdapter(options: PeekReactAdapterOptions): void 
     return base;
   }
 
-  /** 找到所有 React 根 fiber（容器元素带 __reactContainer$ 键） */
+  /** 找到所有 React 根 fiber：优先容器键；兜底从任意节点 fiber 沿 return 上溯到树顶 */
   function findRoots(): FiberLike[] {
-    const roots: FiberLike[] = [];
+    const roots = new Set<FiberLike>();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT);
     let count = 0;
     let node: Node | null = walker.currentNode;
     while (node && count < MAX_SCAN_ELEMENTS) {
       const el = node as Element;
-      const key = Object.keys(el).find((k) => k.startsWith('__reactContainer$'));
-      if (key) roots.push((el as unknown as Record<string, FiberLike>)[key]);
+      const keys = Object.keys(el);
+      const containerKey = keys.find((k) => k.startsWith('__reactContainer$'));
+      if (containerKey) {
+        roots.add((el as unknown as Record<string, FiberLike>)[containerKey]);
+      }
+      const fiberKey = keys.find((k) => k.startsWith('__reactFiber$'));
+      if (fiberKey) {
+        let f: FiberLike | null = (el as unknown as Record<string, FiberLike>)[fiberKey];
+        while (f && f.return) f = f.return;
+        if (f) roots.add(f);
+      }
       count += 1;
       node = walker.nextNode();
     }
-    return roots;
+    return [...roots];
   }
 
   interface IndexEntry {
@@ -278,7 +287,17 @@ export function installPeekReactAdapter(options: PeekReactAdapterOptions): void 
     };
     try {
       if (op === 'probe') {
-        reply(true, { appId, framework: 'react', adapterVersion: '0.1.0' });
+        const index = buildIndex();
+        reply(true, {
+          appId,
+          framework: 'react',
+          adapterVersion: '0.1.0',
+          diagnostics: {
+            roots: findRoots().length,
+            exactEntries: index.exact.length,
+            componentEntries: index.component.length,
+          },
+        });
         return;
       }
       if (op === 'resolveElement') {

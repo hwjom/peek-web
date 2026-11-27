@@ -90,6 +90,18 @@ pnpm --filter @peek/mcp-server start:http
 
 ### 1. 被测项目接入适配器
 
+**Vite 项目**需同时挂前置插件 `peekReactLocator()`（修正 react-refresh 前导码导致的 `__source` 行号偏移）：
+
+```ts
+// vite.config.ts
+import react from '@vitejs/plugin-react';
+import { peekReactLocator } from '@peek/dev-adapter-react/vite';
+export default defineConfig({
+  plugins: [peekReactLocator(), react()],   // 顺序：locator 在 react 之前（enforce:'pre'）
+  define: { __PEEK_APP_ROOT__: JSON.stringify(__dirname) },
+});
+```
+
 ```ts
 // 入口文件，仅开发态（生产构建 tree-shaken）
 import { installPeekReactAdapter } from '@peek/dev-adapter-react';
@@ -98,7 +110,7 @@ if (import.meta.env.DEV) {
 }
 ```
 
-`rootDir` 为项目根目录绝对路径，建议构建时注入（Vite `define`），用于把源码位置归一为项目相对路径。参考 `examples/react-playground`。
+`rootDir` 为项目根目录绝对路径，建议构建时注入（Vite `define`），用于把源码位置归一为项目相对路径。CRA / Next 等纯 babel 流水线无需前置插件（其 jsx-source 行号本就正确）。参考 `examples/react-playground`。
 
 ### 2. 注册工作区与使用
 
