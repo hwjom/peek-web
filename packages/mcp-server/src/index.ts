@@ -5,6 +5,7 @@ import type { NetworkRequestSummary } from '@peek/protocol';
 import { loadOrCreateConfig, CONFIG_FILE_PATH } from './config.js';
 import { Bridge } from './bridge.js';
 import { CaptureStore } from './store.js';
+import type { PickResult } from './store.js';
 import { registerTools } from './tools.js';
 import { startHttpServer, DEFAULT_HTTP_PORT } from './http.js';
 
@@ -22,6 +23,11 @@ async function main(): Promise<void> {
       const p = payload as { captureId?: string; tabId?: number; reason?: string };
       if (p.captureId) store.markStopped(p.captureId, p.reason ?? 'extension');
       else if (p.tabId !== undefined) store.markStoppedByTab(p.tabId, p.reason ?? 'extension');
+      return;
+    }
+    if (event === 'locator-pick') {
+      const p = payload as PickResult;
+      if (p.tabId !== undefined) store.lastPicks.set(p.tabId, p);
     }
   });
 

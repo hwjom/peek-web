@@ -42,6 +42,27 @@ ext.on('message', (raw) => {
       data: [{ tabId: 1, windowId: 1, title: 'Mock', url: 'https://example.com', active: true, authorized: false, capturing: false }],
     }));
   }
+  // 定位命令 mock：正向 EXACT / 反向 NONE
+  if (m.kind === 'command' && m.command === 'locator_from_element') {
+    ext.send(JSON.stringify({
+      kind: 'result', id: m.id, ok: true,
+      data: {
+        info: {
+          appId: 'mock-app', framework: 'react', evidence: 'EXACT',
+          primary: { filePath: 'src/Amount.tsx', line: 3, column: 10, componentName: 'Amount', evidence: 'EXACT' },
+          componentChain: [{ filePath: 'src/OrderPage.tsx', line: 40, column: 13, componentName: 'OrderPage', evidence: 'COMPONENT' }],
+          reason: null,
+        },
+        documentToken: 'mock',
+      },
+    }));
+  }
+  if (m.kind === 'command' && m.command === 'locator_from_source') {
+    ext.send(JSON.stringify({
+      kind: 'result', id: m.id, ok: true,
+      data: { appId: 'mock-app', matchLevel: 'NONE', scope: null, matchCount: 0, total: 0, reason: 'FILE_NOT_IN_MAPPING', matches: [], documentToken: 'mock' },
+    }));
+  }
 });
 await new Promise((r) => ext.on('open', r));
 ext.send(JSON.stringify({ kind: 'hello', protocolVersion: 1, extVersion: 'test' }));
@@ -54,7 +75,37 @@ const listRes = responses.find((r) => r.id === 2);
 const payload = JSON.parse(listRes?.result?.content?.[0]?.text ?? '{}');
 console.log('list_tabs via bridge:', JSON.stringify(payload));
 
-const pass = badClose === 4003 && helloOk && payload.ok && payload.data?.[0]?.title === 'Mock';
+// 3) 双向定位：选中 tab -> source_locate(EXACT) / source_find_elements(NONE) / pick 事件缓存
+send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'browser_select_tab', arguments: { tabId: 1 } } });
+await wait(400);
+send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'source_locate', arguments: { selector: '.amount' } } });
+send({ jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'source_find_elements', arguments: { filePath: 'src/utils/format.ts' } } });
+await wait(600);
+const locate = JSON.parse(responses.find((r) => r.id === 4)?.result?.content?.[0]?.text ?? '{}');
+const findNone = JSON.parse(responses.find((r) => r.id === 5)?.result?.content?.[0]?.text ?? '{}');
+console.log('source_locate:', JSON.stringify(locate));
+console.log('source_find_elements NONE:', JSON.stringify(findNone));
+
+ext.send(JSON.stringify({
+  kind: 'event', event: 'locator-pick',
+  payload: {
+    tabId: 1, pickedAt: Date.now(), url: 'https://example.com',
+    element: { elementId: 'el_1', tabId: 1, documentToken: 'mock', selector: '', tagName: 'strong', textPreview: '¥ 8,240.00' },
+    info: { appId: 'mock-app', framework: 'react', evidence: 'EXACT', primary: { filePath: 'src/Amount.tsx', line: 3, column: 10, componentName: 'Amount', evidence: 'EXACT' }, componentChain: [], reason: null },
+    error: null,
+  },
+}));
+await wait(300);
+send({ jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'source_get_pick', arguments: {} } });
+await wait(400);
+const pick = JSON.parse(responses.find((r) => r.id === 6)?.result?.content?.[0]?.text ?? '{}');
+console.log('source_get_pick:', JSON.stringify(pick));
+
+const pass = badClose === 4003 && helloOk && payload.ok && payload.data?.[0]?.title === 'Mock'
+  && locate.ok && locate.data?.resolved === true && locate.data?.evidence === 'EXACT'
+  && locate.data?.source?.filePath === 'src/Amount.tsx'
+  && findNone.ok && findNone.data?.resolved === false && findNone.data?.reason === 'FILE_NOT_IN_MAPPING'
+  && pick.ok && pick.data?.pick?.info?.primary?.line === 3;
 console.log(pass ? 'BRIDGE TEST PASS' : 'BRIDGE TEST FAIL');
 ext.close();
 child.kill();

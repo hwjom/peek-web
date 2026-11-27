@@ -1,4 +1,4 @@
-import type { ImageItem, NetworkRequestSummary } from '@peek/protocol';
+import type { ElementRef, ElementSourceInfo, ImageItem, NetworkRequestSummary, ToolError } from '@peek/protocol';
 
 export interface Capture {
   captureId: string;
@@ -21,12 +21,24 @@ export interface NetworkFilters {
 const MAX_REQUESTS_PER_CAPTURE = 2000;
 const MAX_CAPTURES = 10;
 
+/** 用户在页面上完成的一次选取（locator-pick 事件） */
+export interface PickResult {
+  tabId: number;
+  pickedAt: number;
+  url: string;
+  element: ElementRef;
+  info: ElementSourceInfo | null;
+  error: ToolError | null;
+}
+
 /** 服务端抓包缓冲：默认只存摘要，正文按需向扩展获取。 */
 export class CaptureStore {
   private captures = new Map<string, Capture>();
   selectedTabId: number | null = null;
   /** 最近一次 image_list 的结果（tabId -> items），跨请求共享 */
   imageCache = new Map<number, ImageItem[]>();
+  /** 最近一次页面选取结果（tabId -> pick），跨请求共享 */
+  lastPicks = new Map<number, PickResult>();
 
   create(captureId: string, tabId: number): Capture {
     // 控制内存：淘汰最旧的已停止会话

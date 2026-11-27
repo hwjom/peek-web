@@ -39,6 +39,18 @@ $('authorize').addEventListener('click', async () => {
   setTimeout(refresh, 300);
 });
 
+$('pick').addEventListener('click', async () => {
+  const r = (await chrome.runtime.sendMessage({ type: 'popup-pick' })) as {
+    ok: boolean; tabId?: number; error?: { message?: string } | null;
+  };
+  if (r.ok) {
+    $('meta').textContent = `选取模式已开启（标签页 ${r.tabId}）：点击页面元素定位源码，Esc 取消`;
+    window.close();
+  } else {
+    $('meta').textContent = `选取失败：${r.error?.message ?? '页面未接入定位适配器或无活动标签页'}`;
+  }
+});
+
 $('disconnect').addEventListener('click', async () => {
   await chrome.runtime.sendMessage({ type: 'popup-disconnect' });
   setTimeout(refresh, 300);
