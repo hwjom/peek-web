@@ -1,4 +1,7 @@
-import type { ElementRef, ElementSourceInfo, ImageItem, NetworkRequestSummary, ToolError, UserMessage, UserMessagePayload } from '@peek/protocol';
+import type {
+  ElementRef, ElementSourceInfo, ImageItem, NetworkRequestSummary, ToolError,
+  PresenceInfo, PresenceReleaseReason, PresenceState, UserMessage, UserMessagePayload,
+} from '@peek/protocol';
 
 export interface Capture {
   captureId: string;
@@ -125,9 +128,16 @@ export class CaptureStore {
 
 const MAX_USER_MESSAGES = 200;
 
+interface WaitResult {
+  messages: UserMessage[];
+  reason: PresenceReleaseReason;
+}
+
 interface MessageWaiter {
-  resolve: (messages: UserMessage[]) => void;
+  id: string;
+  resolve: (result: WaitResult) => void;
   timer: NodeJS.Timeout;
+  createdAt: number;
 }
 
 /**
@@ -135,11 +145,14 @@ interface MessageWaiter {
  * - 有 AI 正在长轮询等待时，消息到达即刻交付（不入队）；
  * - 无人等待时入队缓冲，下次 wait 一次性取走；
  * - 队列超限淘汰最旧消息，避免无人消费时无界增长。
+ * 同时维护 AI 会话在线状态快照（presence），供心跳推送给扩展面板。
  */
 export class UserMessageStore {
   private queue: UserMessage[] = [];
   private seq = 0;
+  private waitSeq = 0;
   private waiters: MessageWaiter[] = [];
+  private lastReason: PresenceReleaseReason = null;
 
   push(payload: UserMessagePayload): UserMessage {
     const msg: UserMessage = {
@@ -150,7 +163,8 @@ export class UserMessageStore {
     const waiter = this.waiters.shift();
     if (waiter) {
       clearTimeout(waiter.timer);
-      waiter.resolve([msg]);
+      this.lastReason = 'delivered';
+      waiter.resolve({ messages: [msg], reason: 'delivered' });
       return msg;
     }
     this.queue.push(msg);
@@ -158,24 +172,60 @@ export class UserMessageStore {
     return msg;
   }
 
-  /** 长轮询：有消息立即返回全部积压；否则等待至超时返回空数组 */
-  wait(timeoutMs: number): Promise<UserMessage[]> {
+  /** 长轮询：有消息立即返回全部积压；否则等待至超时/被中止/连接断开 */
+  wait(timeoutMs: number, signal?: AbortSignal): Promise<WaitResult> {
     if (this.queue.length > 0) {
       const messages = this.queue;
       this.queue = [];
-      return Promise.resolve(messages);
+      this.lastReason = 'delivered';
+      return Promise.resolve({ messages, reason: 'delivered' });
     }
     return new Promise((resolve) => {
       const waiter: MessageWaiter = {
+        id: `wait_${++this.waitSeq}`,
         resolve,
-        timer: setTimeout(() => {
-          const idx = this.waiters.indexOf(waiter);
-          if (idx >= 0) this.waiters.splice(idx, 1);
-          resolve([]);
-        }, timeoutMs),
+        timer: null as unknown as NodeJS.Timeout,
+        createdAt: Date.now(),
       };
+      const release = (reason: PresenceReleaseReason): void => {
+        const idx = this.waiters.indexOf(waiter);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        clearTimeout(waiter.timer);
+        signal?.removeEventListener('abort', onAbort);
+        this.lastReason = reason;
+        resolve({ messages: [], reason });
+      };
+      const onAbort = (): void => release('aborted');
+      waiter.timer = setTimeout(() => release('timeout'), timeoutMs);
+      signal?.addEventListener('abort', onAbort);
       this.waiters.push(waiter);
     });
+  }
+
+  /** 桥接断开：释放所有在途 waiter 并标记会话已结束 */
+  markDisconnected(): void {
+    this.lastReason = 'disconnected';
+    for (const w of this.waiters) {
+      clearTimeout(w.timer);
+      w.resolve({ messages: [], reason: 'disconnected' });
+    }
+    this.waiters = [];
+  }
+
+  /** 在线状态快照：waiting=有在途等待；gone=被中止/断开；其余 idle */
+  presence(): PresenceInfo {
+    const state: PresenceState = this.waiters.length > 0
+      ? 'waiting'
+      : this.lastReason === 'aborted' || this.lastReason === 'disconnected'
+        ? 'gone'
+        : 'idle';
+    return {
+      state,
+      waitingCount: this.waiters.length,
+      activeWaitId: this.waiters[0]?.id ?? null,
+      reason: this.lastReason,
+      updatedAt: Date.now(),
+    };
   }
 
   get pendingCount(): number {

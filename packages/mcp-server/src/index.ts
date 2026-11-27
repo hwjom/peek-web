@@ -87,6 +87,16 @@ async function main(): Promise<void> {
 
   await bridge.start();
 
+  // presence 心跳：周期向扩展推送在线状态快照；扩展 WS 断开时释放在途 waiter 并标记结束
+  const HEARTBEAT_MS = 5_000;
+  let wasConnected = bridge.connected;
+  setInterval(() => {
+    const connected = bridge.connected;
+    if (!connected && wasConnected) messages.markDisconnected();
+    wasConnected = connected;
+    bridge.pushEvent('presence', messages.presence());
+  }, HEARTBEAT_MS);
+
   if (process.argv.includes('--http')) {
     // HTTP 模式：供只支持 URL 的 MCP 客户端（如豆包）连接；需常驻运行
     const httpPort = Number(process.env.PEEK_HTTP_PORT) || DEFAULT_HTTP_PORT;

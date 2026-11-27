@@ -1,0 +1,1115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Peek Web · UI 交互稿</title>
+<style>
+/* ============================================================
+   Peek Web 交互稿 —— 设计令牌
+   绿 = 源码定位   紫 = AI 对话   深色玻璃 HUD 统一视觉
+   ============================================================ */
+:root{
+  --pk-green:#10b981;
+  --pk-green-soft:rgba(16,185,129,.10);
+  --pk-violet:#8b5cf6;
+  --pk-violet-soft:rgba(139,92,246,.10);
+  --pk-brand:#7c5cff;
+  --pk-bg:rgba(19,22,31,.92);
+  --pk-bg-solid:#13161f;
+  --pk-border:rgba(255,255,255,.10);
+  --pk-text:#e8eaf2;
+  --pk-text-dim:#9aa1b5;
+  --pk-text-faint:#6b7186;
+  --pk-radius:12px;
+  --pk-shadow:0 12px 40px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.3);
+  --pk-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --pk-sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{font:14px/1.6 var(--pk-sans);color:#1c2333;background:#f4f5fa}
+
+/* ============================================================
+   模拟宿主页面（被 Peek 检查的“业务页面”）
+   ============================================================ */
+#demo-page{min-height:100vh;padding-bottom:140px}
+.demo-nav{display:flex;align-items:center;gap:26px;padding:16px 48px;background:#fff;border-bottom:1px solid #e8eaf2}
+.demo-logo{font-weight:800;font-size:17px;color:#5b4bdb;display:flex;align-items:center;gap:8px}
+.demo-logo i{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#7c5cff,#4cc2ff);display:inline-block}
+.demo-nav a{color:#4a5268;text-decoration:none;font-size:13.5px}
+.demo-nav .demo-nav-cta{margin-left:auto;background:#5b4bdb;color:#fff;padding:7px 16px;border-radius:8px;font-size:13px}
+.demo-hero{max-width:920px;margin:0 auto;padding:72px 32px 40px;text-align:center}
+.demo-badge{display:inline-block;font-size:12px;color:#5b4bdb;background:#eceafd;border:1px solid #dcd6fb;padding:3px 12px;border-radius:999px;margin-bottom:18px}
+.demo-hero h1{font-size:42px;line-height:1.25;margin:0 0 14px;letter-spacing:-.5px;color:#141a2e}
+.demo-hero h1 em{font-style:normal;background:linear-gradient(90deg,#7c5cff,#2ea8ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.demo-hero p{font-size:16px;color:#5a6478;max-width:560px;margin:0 auto 28px}
+.demo-hero-actions{display:flex;gap:12px;justify-content:center}
+.demo-btn-primary{background:#5b4bdb;color:#fff;border:none;padding:12px 26px;border-radius:10px;font-size:15px;cursor:pointer;box-shadow:0 6px 18px rgba(91,75,219,.35)}
+.demo-btn-ghost{background:#fff;color:#3c445c;border:1px solid #d9dce8;padding:12px 26px;border-radius:10px;font-size:15px;cursor:pointer}
+.demo-cards{max-width:920px;margin:24px auto 0;padding:0 32px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.demo-card{background:#fff;border:1px solid #e8eaf2;border-radius:14px;padding:22px;box-shadow:0 2px 10px rgba(20,26,46,.04)}
+.demo-card .icon{width:38px;height:38px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:18px;margin-bottom:12px}
+.demo-card h3{margin:0 0 6px;font-size:15.5px;color:#141a2e}
+.demo-card p{margin:0;font-size:13px;color:#5a6478}
+.demo-pricing{max-width:920px;margin:34px auto 0;padding:0 32px}
+.demo-price-card{background:linear-gradient(120deg,#1d2340,#33265e);border-radius:16px;padding:28px 32px;color:#fff;display:flex;align-items:center;gap:24px}
+.demo-price-card .amount{font-size:34px;font-weight:800}
+.demo-price-card .amount small{font-size:13px;font-weight:400;color:#b9b3d9}
+.demo-price-card p{margin:4px 0 0;font-size:13px;color:#c9c4e4}
+.demo-price-card button{margin-left:auto;background:#fff;color:#33265e;border:none;padding:10px 22px;border-radius:9px;font-size:14px;font-weight:600;cursor:pointer}
+.demo-footer{max-width:920px;margin:40px auto 0;padding:0 32px;color:#8a91a6;font-size:12.5px;text-align:center}
+
+/* ============================================================
+   Peek HUD 通用
+   ============================================================ */
+[data-peek-ui]{font-family:var(--pk-sans)}
+#pk-overlay-root{position:fixed;inset:0;z-index:9000;pointer-events:none}
+#pk-ui-root{position:fixed;inset:0;z-index:9100;pointer-events:none}
+#pk-ui-root>*{pointer-events:auto}
+
+/* ---- 悬停选取框：四角括号 + 平滑跟随 ---- */
+.pk-hover{position:fixed;pointer-events:none;transition:all .09s cubic-bezier(.2,.7,.3,1);border-radius:4px}
+.pk-hover .fill{position:absolute;inset:0;border-radius:4px}
+.pk-hover.mode-locate .fill{background:var(--pk-green-soft);box-shadow:inset 0 0 0 1px rgba(16,185,129,.55)}
+.pk-hover.mode-chat .fill{background:var(--pk-violet-soft);box-shadow:inset 0 0 0 1px rgba(139,92,246,.55)}
+.pk-corner{position:absolute;width:10px;height:10px;border:2.5px solid var(--pk-green)}
+.mode-chat .pk-corner{border-color:var(--pk-violet)}
+.pk-corner.tl{left:-2px;top:-2px;border-right:none;border-bottom:none;border-radius:4px 0 0 0}
+.pk-corner.tr{right:-2px;top:-2px;border-left:none;border-bottom:none;border-radius:0 4px 0 0}
+.pk-corner.bl{left:-2px;bottom:-2px;border-right:none;border-top:none;border-radius:0 0 0 4px}
+.pk-corner.br{right:-2px;bottom:-2px;border-left:none;border-top:none;border-radius:0 0 4px 0}
+
+/* ---- 悬停信息标签（tag.class + 尺寸）---- */
+.pk-hover-tag{position:absolute;left:-2px;top:-30px;display:flex;align-items:center;gap:8px;
+  background:var(--pk-bg);backdrop-filter:blur(12px);border:1px solid var(--pk-border);
+  color:var(--pk-text);font:11.5px/1 var(--pk-mono);padding:6px 9px;border-radius:7px;
+  white-space:nowrap;box-shadow:var(--pk-shadow)}
+.pk-hover-tag.below{top:auto;bottom:-30px}
+.pk-hover-tag .t{color:#6ee7b7;font-weight:600}
+.mode-chat .pk-hover-tag .t{color:#c4b5fd}
+.pk-hover-tag .cls{color:var(--pk-text-dim)}
+.pk-hover-tag .size{color:var(--pk-text-faint);border-left:1px solid var(--pk-border);padding-left:8px}
+
+/* ---- 常驻高亮框（选中后）---- */
+.pk-pin{position:fixed;pointer-events:none;border-radius:4px;transition:all .12s ease}
+.pk-pin.mode-locate{box-shadow:inset 0 0 0 2px var(--pk-green),0 0 0 4px rgba(16,185,129,.15)}
+.pk-pin.mode-chat{box-shadow:inset 0 0 0 2px var(--pk-violet),0 0 0 4px rgba(139,92,246,.15)}
+
+/* ---- 顶部模式指示条 + DOM 面包屑 ---- */
+#pk-modebar{position:fixed;top:14px;left:50%;transform:translateX(-50%) translateY(-70px);
+  display:flex;align-items:center;gap:14px;max-width:min(860px,92vw);
+  background:var(--pk-bg);backdrop-filter:blur(14px);border:1px solid var(--pk-border);
+  border-radius:999px;padding:8px 10px 8px 16px;box-shadow:var(--pk-shadow);
+  color:var(--pk-text);transition:transform .28s cubic-bezier(.2,.8,.25,1);z-index:9300}
+#pk-modebar.show{transform:translateX(-50%) translateY(0)}
+#pk-modebar .mode-name{display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:600;flex:none}
+#pk-modebar .mode-dot{width:8px;height:8px;border-radius:50%;background:var(--pk-green);box-shadow:0 0 8px var(--pk-green);animation:pk-pulse 1.6s infinite}
+#pk-modebar.mode-chat .mode-dot{background:var(--pk-violet);box-shadow:0 0 8px var(--pk-violet)}
+@keyframes pk-pulse{50%{opacity:.45}}
+#pk-crumbs{display:flex;align-items:center;gap:2px;overflow:hidden;font:11.5px/1 var(--pk-mono);min-width:0}
+#pk-crumbs button{background:none;border:none;color:var(--pk-text-dim);font:inherit;cursor:pointer;padding:4px 5px;border-radius:5px;white-space:nowrap}
+#pk-crumbs button:hover{background:rgba(255,255,255,.08);color:var(--pk-text)}
+#pk-crumbs button.cur{color:#6ee7b7;background:rgba(16,185,129,.12)}
+#pk-modebar.mode-chat #pk-crumbs button.cur{color:#c4b5fd;background:rgba(139,92,246,.14)}
+#pk-crumbs .sep{color:var(--pk-text-faint);flex:none}
+#pk-modebar .keys{flex:none;display:flex;gap:6px;align-items:center;color:var(--pk-text-faint);font-size:11px;border-left:1px solid var(--pk-border);padding-left:12px}
+.pk-kbd{display:inline-block;min-width:18px;text-align:center;background:rgba(255,255,255,.09);border:1px solid var(--pk-border);border-bottom-width:2px;border-radius:4px;padding:1px 5px;font:10.5px/1.5 var(--pk-mono);color:var(--pk-text-dim)}
+#pk-modebar .esc{flex:none;background:rgba(255,255,255,.07);border:1px solid var(--pk-border);color:var(--pk-text-dim);font-size:11px;padding:5px 11px;border-radius:999px;cursor:pointer}
+#pk-modebar .esc:hover{color:var(--pk-text);background:rgba(255,255,255,.13)}
+
+/* ============================================================
+   底部 Dock（模式入口，替代“只有 popup 能启动”）
+   ============================================================ */
+#pk-dock{position:fixed;
+  display:flex;align-items:center;gap:4px;background:var(--pk-bg);backdrop-filter:blur(16px);
+  border:1px solid var(--pk-border);border-radius:16px;padding:7px;box-shadow:var(--pk-shadow);z-index:9200;
+  transition:left .28s cubic-bezier(.2,.8,.25,1),top .28s cubic-bezier(.2,.8,.25,1),transform .28s cubic-bezier(.2,.8,.25,1)}
+#pk-dock.dragging{transition:none;box-shadow:0 18px 50px rgba(0,0,0,.6);opacity:.95}
+#pk-dock.stowed{box-shadow:0 0 14px rgba(124,92,255,.55)}
+#pk-dock.vertical{flex-direction:column;align-items:stretch}
+#pk-dock.vertical .brand{border-right:none;border-bottom:1px solid var(--pk-border);margin:0 0 4px;padding:2px 4px 8px;justify-content:center}
+#pk-dock.vertical .pk-dock-sep{width:auto;height:1px;margin:3px 2px}
+#pk-dock.vertical .pk-dock-btn{justify-content:flex-start}
+#pk-dock .brand{display:flex;align-items:center;gap:7px;padding:0 10px 0 7px;border-right:1px solid var(--pk-border);margin-right:4px;cursor:grab;user-select:none}
+#pk-dock.dragging .brand{cursor:grabbing}
+#pk-dock .brand .grip{color:var(--pk-text-faint);font-size:11px;letter-spacing:-2px;margin-right:-2px}
+#dock-hide{flex:none;width:26px;height:26px;padding:0;display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--pk-text-faint)}
+#dock-hide:hover{color:var(--pk-text)}
+#pk-dock .brand i{width:20px;height:20px;border-radius:6px;background:linear-gradient(135deg,#7c5cff,#10b981);display:inline-block}
+#pk-dock .brand b{color:var(--pk-text);font-size:12.5px}
+#pk-dock .conn{width:7px;height:7px;border-radius:50%;background:var(--pk-green);box-shadow:0 0 6px var(--pk-green)}
+.pk-dock-btn{display:flex;align-items:center;gap:8px;background:transparent;border:1px solid transparent;
+  color:var(--pk-text-dim);font-size:12.5px;padding:8px 13px;border-radius:11px;cursor:pointer;transition:all .15s}
+.pk-dock-btn:hover{background:rgba(255,255,255,.07);color:var(--pk-text)}
+.pk-dock-btn.active-locate{background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.4);color:#6ee7b7}
+.pk-dock-btn.active-chat{background:rgba(139,92,246,.16);border-color:rgba(139,92,246,.45);color:#c4b5fd}
+.pk-dock-btn svg{width:15px;height:15px;flex:none}
+.pk-dock-btn .pk-kbd{margin-left:2px}
+.pk-dock-sep{width:1px;height:22px;background:var(--pk-border);margin:0 3px}
+
+/* ============================================================
+   源码定位结果卡
+   ============================================================ */
+.pk-card{position:fixed;width:340px;background:var(--pk-bg);backdrop-filter:blur(16px);
+  border:1px solid var(--pk-border);border-radius:var(--pk-radius);box-shadow:var(--pk-shadow);
+  color:var(--pk-text);overflow:hidden;animation:pk-pop .22s cubic-bezier(.2,.9,.3,1.2)}
+@keyframes pk-pop{from{opacity:0;transform:translateY(8px) scale(.96)}}
+.pk-card-head{display:flex;align-items:center;gap:9px;padding:11px 14px;border-bottom:1px solid var(--pk-border)}
+.pk-card-head .badge{width:26px;height:26px;border-radius:8px;background:rgba(16,185,129,.15);display:flex;align-items:center;justify-content:center;flex:none}
+.pk-card-head .badge svg{width:14px;height:14px}
+.pk-card-head .comp{font:600 13px var(--pk-mono);color:#6ee7b7;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-card-head .conf{flex:none;font-size:10px;color:var(--pk-text-faint);border:1px solid var(--pk-border);padding:2px 7px;border-radius:999px}
+.pk-x{flex:none;width:24px;height:24px;border:none;background:transparent;color:var(--pk-text-faint);cursor:pointer;border-radius:6px;font-size:15px;line-height:1}
+.pk-x:hover{background:rgba(255,255,255,.08);color:var(--pk-text)}
+.pk-src-path{margin:12px 14px 4px;background:rgba(0,0,0,.3);border:1px solid var(--pk-border);border-radius:9px;padding:9px 11px;font:11.5px/1.7 var(--pk-mono);word-break:break-all}
+.pk-src-path .dir{color:var(--pk-text-faint)}
+.pk-src-path .file{color:var(--pk-text)}
+.pk-src-path .pos{color:#fbbf24}
+.pk-src-meta{display:flex;gap:14px;padding:6px 16px 2px;font-size:11px;color:var(--pk-text-dim)}
+.pk-src-meta b{color:var(--pk-text);font-weight:600}
+.pk-card-actions{display:flex;gap:7px;padding:11px 14px 13px}
+.pk-btn{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;padding:8px 6px;border-radius:8px;
+  border:1px solid var(--pk-border);background:rgba(255,255,255,.05);color:var(--pk-text);font-size:12px;cursor:pointer;transition:all .15s;white-space:nowrap}
+.pk-btn:hover{background:rgba(255,255,255,.11)}
+.pk-btn svg{width:13px;height:13px}
+.pk-btn.violet{background:linear-gradient(135deg,rgba(139,92,246,.85),rgba(124,92,255,.85));border-color:transparent;font-weight:600}
+.pk-btn.violet:hover{filter:brightness(1.12)}
+/* 失败态 */
+.pk-card.error .pk-card-head .badge{background:rgba(251,191,36,.14)}
+.pk-card.error .pk-card-head .comp{color:#fbbf24}
+.pk-err-body{padding:10px 16px 4px;font-size:12px;color:var(--pk-text-dim)}
+.pk-err-body code{display:block;margin-top:8px;background:rgba(0,0,0,.3);border:1px solid var(--pk-border);border-radius:8px;padding:8px 10px;font:11px/1.6 var(--pk-mono);color:#6ee7b7}
+
+/* ============================================================
+   AI 对话面板
+   ============================================================ */
+#pk-chat{position:fixed;display:flex;flex-direction:column;background:var(--pk-bg);backdrop-filter:blur(18px);
+  border:1px solid var(--pk-border);border-radius:14px;box-shadow:var(--pk-shadow);color:var(--pk-text);
+  overflow:hidden;animation:pk-pop .24s cubic-bezier(.2,.9,.3,1.15);min-width:300px;min-height:240px}
+.pk-chat-head{display:flex;align-items:center;gap:9px;padding:10px 12px;border-bottom:1px solid var(--pk-border);cursor:grab;user-select:none;
+  background:linear-gradient(90deg,rgba(139,92,246,.12),transparent 60%)}
+.pk-chat-head:active{cursor:grabbing}
+.pk-chat-head .avatar{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#8b5cf6,#4cc2ff);display:flex;align-items:center;justify-content:center;flex:none;font-size:13px}
+.pk-chat-title{flex:none;font-size:12.5px;font-weight:700}
+.pk-chat-status{flex:1;min-width:0;display:flex;align-items:center;gap:6px;font-size:10.5px;color:var(--pk-text-faint);overflow:hidden;white-space:nowrap}
+.pk-chat-status .dot{width:6px;height:6px;border-radius:50%;background:var(--pk-green);box-shadow:0 0 5px var(--pk-green);flex:none}
+.pk-icon-btn{flex:none;width:26px;height:26px;border:none;background:transparent;color:var(--pk-text-dim);cursor:pointer;border-radius:7px;font-size:13px;line-height:1;display:flex;align-items:center;justify-content:center}
+.pk-icon-btn:hover{background:rgba(255,255,255,.09);color:var(--pk-text)}
+.pk-icon-btn svg{width:14px;height:14px}
+/* 目标元素上下文 chip */
+.pk-target{display:flex;align-items:center;gap:8px;margin:9px 12px 0;padding:7px 10px;
+  background:rgba(139,92,246,.10);border:1px solid rgba(139,92,246,.3);border-radius:9px;font:11px/1.5 var(--pk-mono)}
+.pk-target .tag{color:#c4b5fd;font-weight:700;flex:none}
+.pk-target .sel{color:var(--pk-text-dim);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pk-target .repick{flex:none;border:none;background:rgba(139,92,246,.2);color:#c4b5fd;font-size:10.5px;padding:3px 9px;border-radius:6px;cursor:pointer;font-family:var(--pk-sans)}
+.pk-target .repick:hover{background:rgba(139,92,246,.35)}
+/* 消息区 */
+.pk-chat-list{flex:1;min-height:70px;overflow-y:auto;padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.pk-chat-list::-webkit-scrollbar{width:5px}
+.pk-chat-list::-webkit-scrollbar-thumb{background:rgba(255,255,255,.14);border-radius:3px}
+.pk-msg{max-width:86%;padding:8px 11px;border-radius:11px;font-size:12.5px;line-height:1.65;white-space:pre-wrap;word-break:break-word;animation:pk-msgin .18s ease}
+@keyframes pk-msgin{from{opacity:0;transform:translateY(5px)}}
+.pk-msg.user{align-self:flex-end;background:linear-gradient(135deg,#8b5cf6,#7c5cff);color:#fff;border-bottom-right-radius:4px}
+.pk-msg.ai{align-self:flex-start;background:rgba(255,255,255,.07);border:1px solid var(--pk-border);color:var(--pk-text);border-bottom-left-radius:4px}
+.pk-msg.ai code{font:11px var(--pk-mono);background:rgba(0,0,0,.35);padding:1px 5px;border-radius:4px;color:#6ee7b7}
+.pk-msg.sys{align-self:center;background:none;color:var(--pk-text-faint);font-size:10.5px;padding:2px 8px;text-align:center}
+.pk-typing{display:inline-flex;gap:4px;padding:4px 2px}
+.pk-typing i{width:5px;height:5px;border-radius:50%;background:var(--pk-text-dim);animation:pk-blink 1.2s infinite}
+.pk-typing i:nth-child(2){animation-delay:.2s}
+.pk-typing i:nth-child(3){animation-delay:.4s}
+@keyframes pk-blink{40%{opacity:.25;transform:translateY(-2px)}}
+.pk-caret{display:inline-block;width:6px;height:13px;background:#c4b5fd;vertical-align:-2px;animation:pk-pulse 1s infinite;border-radius:1px}
+/* 快捷提问 chips */
+.pk-chips{display:flex;gap:6px;padding:0 12px 8px;flex-wrap:wrap}
+.pk-chip{border:1px solid rgba(139,92,246,.35);background:rgba(139,92,246,.08);color:#c4b5fd;font-size:11px;padding:4px 10px;border-radius:999px;cursor:pointer;transition:all .15s}
+.pk-chip:hover{background:rgba(139,92,246,.22)}
+/* 输入区 */
+.pk-chat-input{display:flex;gap:8px;align-items:flex-end;padding:9px 12px 11px;border-top:1px solid var(--pk-border)}
+.pk-chat-input textarea{flex:1;resize:none;background:rgba(0,0,0,.28);border:1px solid var(--pk-border);border-radius:9px;
+  color:var(--pk-text);font:12.5px/1.55 var(--pk-sans);padding:8px 10px;height:56px;outline:none;transition:border-color .15s}
+.pk-chat-input textarea:focus{border-color:rgba(139,92,246,.6)}
+.pk-chat-input textarea::placeholder{color:var(--pk-text-faint)}
+.pk-send{flex:none;width:36px;height:36px;border:none;border-radius:10px;background:linear-gradient(135deg,#8b5cf6,#7c5cff);
+  color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:filter .15s}
+.pk-send:hover{filter:brightness(1.15)}
+.pk-send svg{width:16px;height:16px}
+.pk-resize{position:absolute;right:0;bottom:0;width:18px;height:18px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 50%,rgba(255,255,255,.22) 50%);border-bottom-right-radius:14px}
+/* 最小化浮球 */
+#pk-chat-orb{position:fixed;right:22px;bottom:86px;width:48px;height:48px;border-radius:50%;
+  background:linear-gradient(135deg,#8b5cf6,#4cc2ff);box-shadow:0 8px 24px rgba(139,92,246,.5);
+  display:none;align-items:center;justify-content:center;cursor:pointer;z-index:9200;font-size:20px;
+  transition:transform .15s}
+#pk-chat-orb:hover{transform:scale(1.08)}
+#pk-chat-orb .unread{position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;border-radius:9px;background:#f43f5e;color:#fff;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 4px;border:2px solid var(--pk-bg-solid)}
+
+/* ============================================================
+   Popup 重设计预览
+   ============================================================ */
+#pk-popup{position:fixed;right:24px;top:70px;width:300px;background:var(--pk-bg-solid);border:1px solid var(--pk-border);
+  border-radius:16px;box-shadow:var(--pk-shadow);color:var(--pk-text);overflow:hidden;display:none;animation:pk-pop .22s ease;z-index:9250}
+.pk-pop-head{padding:14px 16px 12px;background:linear-gradient(120deg,rgba(124,92,255,.18),rgba(16,185,129,.10));border-bottom:1px solid var(--pk-border)}
+.pk-pop-head .row1{display:flex;align-items:center;gap:9px}
+.pk-pop-head .logo{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#7c5cff,#10b981)}
+.pk-pop-head b{font-size:14.5px;flex:1}
+.pk-pop-head .ver{font-size:10px;color:var(--pk-text-faint)}
+.pk-pop-status{display:flex;align-items:center;gap:7px;margin-top:10px;font-size:11.5px;color:#6ee7b7}
+.pk-pop-status .dot{width:7px;height:7px;border-radius:50%;background:var(--pk-green);box-shadow:0 0 6px var(--pk-green);animation:pk-pulse 1.8s infinite}
+.pk-pop-status .port{margin-left:auto;color:var(--pk-text-faint);font:10.5px var(--pk-mono)}
+.pk-pop-modes{display:grid;grid-template-columns:1fr;gap:9px;padding:13px 14px 4px}
+.pk-mode-card{border:1px solid var(--pk-border);border-radius:12px;padding:12px 11px;cursor:pointer;background:rgba(255,255,255,.03);transition:all .15s;text-align:left}
+.pk-mode-card:hover{transform:translateY(-2px)}
+.pk-mode-card.g:hover{border-color:rgba(16,185,129,.5);background:rgba(16,185,129,.08)}
+.pk-mode-card.v:hover{border-color:rgba(139,92,246,.5);background:rgba(139,92,246,.08)}
+.pk-mode-card .ic{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;margin-bottom:8px}
+.pk-mode-card.g .ic{background:rgba(16,185,129,.15)}
+.pk-mode-card.v .ic{background:rgba(139,92,246,.16)}
+.pk-mode-card .ic svg{width:15px;height:15px}
+.pk-mode-card b{display:block;font-size:12.5px;color:var(--pk-text);margin-bottom:2px}
+.pk-mode-card span{font-size:10.5px;color:var(--pk-text-faint);line-height:1.45;display:block}
+.pk-mode-card .pk-kbd{margin-top:7px}
+.pk-pop-rows{padding:8px 14px 12px}
+.pk-pop-row{display:flex;align-items:center;gap:9px;padding:9px 4px;font-size:12px;color:var(--pk-text-dim);border-bottom:1px solid rgba(255,255,255,.05)}
+.pk-pop-row:last-child{border-bottom:none}
+.pk-pop-row svg{width:14px;height:14px;flex:none;opacity:.7}
+.pk-pop-row .grow{flex:1}
+.pk-switch{width:32px;height:18px;border-radius:9px;background:rgba(16,185,129,.9);position:relative;cursor:pointer;flex:none;transition:background .15s}
+.pk-switch::after{content:"";position:absolute;top:2px;left:16px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s}
+.pk-switch.off{background:rgba(255,255,255,.15)}
+.pk-switch.off::after{left:2px}
+.pk-pop-row .link{color:var(--pk-text-faint);font-size:11px;cursor:pointer}
+.pk-pop-row .link:hover{color:var(--pk-text)}
+.pk-pop-foot{padding:8px 16px 12px;font-size:10px;color:var(--pk-text-faint);border-top:1px solid var(--pk-border);line-height:1.5}
+
+/* ============================================================
+   设计说明抽屉
+   ============================================================ */
+#pk-notes{position:fixed;left:0;top:0;bottom:0;width:min(400px,90vw);background:var(--pk-bg-solid);
+  border-right:1px solid var(--pk-border);box-shadow:var(--pk-shadow);color:var(--pk-text);
+  transform:translateX(-105%);transition:transform .3s cubic-bezier(.2,.8,.25,1);z-index:9400;
+  display:flex;flex-direction:column}
+#pk-notes.show{transform:translateX(0)}
+.pk-notes-head{display:flex;align-items:center;padding:16px 18px;border-bottom:1px solid var(--pk-border)}
+.pk-notes-head b{flex:1;font-size:14.5px}
+.pk-notes-body{flex:1;overflow-y:auto;padding:6px 18px 24px}
+.pk-note{padding:14px 0;border-bottom:1px solid rgba(255,255,255,.06)}
+.pk-note h4{margin:0 0 6px;font-size:13px;display:flex;align-items:center;gap:8px}
+.pk-note h4 .n{width:20px;height:20px;border-radius:6px;background:rgba(124,92,255,.2);color:#c4b5fd;font-size:11px;display:flex;align-items:center;justify-content:center;flex:none}
+.pk-note p{margin:0 0 6px;font-size:12px;color:var(--pk-text-dim);line-height:1.7}
+.pk-note .old{color:var(--pk-text-faint)}
+.pk-note .old b{color:#f87171;font-weight:600}
+.pk-note .new b{color:#6ee7b7;font-weight:600}
+.pk-note .tagline{display:inline-block;font-size:10px;border:1px solid var(--pk-border);color:var(--pk-text-faint);border-radius:999px;padding:1px 8px;margin-left:6px}
+
+/* ---- Toast ---- */
+#pk-toast{position:fixed;bottom:84px;left:50%;transform:translateX(-50%) translateY(16px);opacity:0;
+  background:var(--pk-bg);backdrop-filter:blur(12px);border:1px solid var(--pk-border);color:var(--pk-text);
+  font-size:12.5px;padding:9px 18px;border-radius:999px;box-shadow:var(--pk-shadow);
+  transition:all .25s cubic-bezier(.2,.8,.3,1);z-index:9500;pointer-events:none;display:flex;align-items:center;gap:8px}
+#pk-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#pk-toast .ok{color:#6ee7b7}
+
+/* ---- 首屏引导 ---- */
+#pk-welcome{position:fixed;bottom:82px;left:50%;transform:translateX(-50%);
+  background:var(--pk-bg);backdrop-filter:blur(12px);border:1px solid var(--pk-border);border-radius:12px;
+  color:var(--pk-text-dim);font-size:12px;padding:10px 16px;box-shadow:var(--pk-shadow);z-index:9150;
+  text-align:center;line-height:1.7;max-width:480px}
+#pk-welcome b{color:var(--pk-text)}
+#pk-welcome .g{color:#6ee7b7}
+#pk-welcome .v{color:#c4b5fd}
+</style>
+</head>
+<body>
+
+<!-- ===== 模拟宿主页面：Aurora UI 官网 ===== -->
+<div id="demo-page">
+  <nav class="demo-nav" data-src="src/layout/NavBar.tsx:12:4" data-comp="NavBar">
+    <span class="demo-logo" data-src="src/components/Logo.tsx:5:2" data-comp="Logo"><i></i>Aurora UI</span>
+    <a href="javascript:void 0" data-src="src/layout/NavBar.tsx:21:8" data-comp="NavLink">组件</a>
+    <a href="javascript:void 0" data-src="src/layout/NavBar.tsx:22:8" data-comp="NavLink">模板</a>
+    <a href="javascript:void 0" data-src="src/layout/NavBar.tsx:23:8" data-comp="NavLink">定价</a>
+    <a href="javascript:void 0" class="demo-nav-cta" data-src="src/components/Button.tsx:34:6" data-comp="Button">开始使用</a>
+  </nav>
+
+  <header class="demo-hero" data-src="src/sections/Hero.tsx:8:2" data-comp="HeroSection">
+    <span class="demo-badge" data-src="src/components/Badge.tsx:3:4" data-comp="Badge">✦ v3.0 全新发布</span>
+    <h1 data-src="src/sections/Hero.tsx:15:6" data-comp="HeroTitle">让每个页面都拥有<em>极光般</em>的质感</h1>
+    <p data-src="src/sections/Hero.tsx:19:6" data-comp="HeroSubtitle">面向现代 Web 团队的设计系统，300+ 组件、暗色模式、动效引擎，开箱即用。</p>
+    <div class="demo-hero-actions" data-src="src/sections/Hero.tsx:24:6" data-comp="HeroActions">
+      <button class="demo-btn-primary" data-src="src/components/Button.tsx:34:6" data-comp="Button variant=primary">立即体验</button>
+      <button class="demo-btn-ghost" data-src="src/components/Button.tsx:52:6" data-comp="Button variant=ghost">查看文档</button>
+    </div>
+  </header>
+
+  <section class="demo-cards" data-src="src/sections/Features.tsx:10:2" data-comp="FeatureGrid">
+    <div class="demo-card" data-src="src/components/FeatureCard.tsx:7:4" data-comp="FeatureCard">
+      <div class="icon" style="background:#eceafd">🧩</div>
+      <h3>300+ 精选组件</h3>
+      <p>从按钮到复杂数据表格，全部支持 TypeScript 与主题定制。</p>
+    </div>
+    <div class="demo-card" data-src="src/components/FeatureCard.tsx:7:4" data-comp="FeatureCard">
+      <div class="icon" style="background:#e3f7ef">🌗</div>
+      <h3>原生暗色模式</h3>
+      <p>基于 CSS 变量的双主题体系，一行配置全局切换。</p>
+    </div>
+    <div class="demo-card" data-src="src/components/FeatureCard.tsx:7:4" data-comp="FeatureCard">
+      <div class="icon" style="background:#fff3e0">⚡️</div>
+      <h3>动效引擎</h3>
+      <p>弹簧物理曲线与手势系统，让交互如丝般顺滑。</p>
+    </div>
+  </section>
+
+  <section class="demo-pricing">
+    <div class="demo-price-card" data-src="src/sections/Pricing.tsx:18:4" data-comp="PricingCard">
+      <div>
+        <div class="amount" data-src="src/sections/Pricing.tsx:24:8" data-comp="PriceLabel">¥299<small> / 席位 · 年</small></div>
+        <p>团队版 · 不限项目数 · 优先技术支持</p>
+      </div>
+      <button data-src="src/components/Button.tsx:34:6" data-comp="Button">升级团队版</button>
+    </div>
+  </section>
+
+  <footer class="demo-footer">© 2026 Aurora UI —— 这是一个用于演示 Peek Web 交互稿的模拟页面，试试底部 Dock 的两个模式。</footer>
+</div>
+
+<!-- ===== Peek 覆盖层 & UI ===== -->
+<div id="pk-overlay-root" data-peek-ui></div>
+
+<div id="pk-ui-root" data-peek-ui>
+
+  <!-- 顶部模式条 -->
+  <div id="pk-modebar" data-peek-ui>
+    <span class="mode-name"><span class="mode-dot"></span><span id="pk-mode-label">源码定位</span></span>
+    <div id="pk-crumbs"></div>
+    <span class="keys"><span class="pk-kbd">↑</span><span class="pk-kbd">↓</span> 层级 <span class="pk-kbd">⏎</span> 选中</span>
+    <button class="esc" id="pk-esc-btn">Esc 退出</button>
+  </div>
+
+  <!-- 底部 Dock -->
+  <div id="pk-dock" data-peek-ui>
+    <span class="brand" id="dock-grip" title="拖拽移动（松手自动贴边）"><span class="grip">⠿</span><i></i><b>Peek</b><span class="conn" title="本地 MCP 已连接 :9427"></span></span>
+    <button class="pk-dock-btn" id="dock-locate">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/><circle cx="12" cy="12" r="3"/></svg>
+      选取元素 <span class="pk-kbd">⌥ G</span>
+    </button>
+    <span class="pk-dock-sep"></span>
+    <button class="pk-dock-btn" id="dock-popup" title="Popup 重设计预览">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 9h18"/></svg>
+      Popup
+    </button>
+    <button class="pk-dock-btn" id="dock-notes" title="设计说明">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/></svg>
+      设计说明
+    </button>
+    <span class="pk-dock-sep"></span>
+    <button class="pk-dock-btn" id="dock-hide" title="贴边隐藏（悬停边条浮出，点击恢复）">˅</button>
+  </div>
+
+  <!-- 首屏引导 -->
+  <div id="pk-welcome" data-peek-ui>
+    这是 <b>Peek Web 交互稿</b>：页面是模拟宿主。按 <b class="g">⌥G</b>（或点底部 Dock）选取元素，
+    结果卡上可<b>复制路径 / 打开编辑器 / 问 AI</b>。<br>悬停时可用 <b>↑ / ↓</b> 切换父 / 子层级，<b>Esc</b> 退出；<b>⌥A</b> 切换当前标签页授权。Dock 抓住 <b>⠿</b> 可拖到四边，点 <b>˅</b> 贴边隐藏。
+  </div>
+
+  <!-- 对话最小化浮球 -->
+  <div id="pk-chat-orb" data-peek-ui title="展开对话">💬<span class="unread" style="display:none">1</span></div>
+
+  <!-- Popup 预览 -->
+  <div id="pk-popup" data-peek-ui>
+    <div class="pk-pop-head">
+      <div class="row1"><span class="logo"></span><b>Peek Web</b><span class="ver">v0.1.0</span></div>
+      <div class="pk-pop-status"><span class="dot"></span>已连接本地 MCP 服务<span class="port">127.0.0.1:9427</span></div>
+    </div>
+    <div class="pk-pop-modes">
+      <button class="pk-mode-card g" id="pop-locate">
+        <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="#6ee7b7" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/><circle cx="12" cy="12" r="3"/></svg></span>
+        <b>选取元素</b><span>点页面元素 → 结果卡：源码路径 / 打开编辑器 / 问 AI</span><span class="pk-kbd">⌥ G</span>
+      </button>
+    </div>
+    <div class="pk-pop-rows">
+      <div class="pk-pop-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span class="grow">授权当前标签页<span style="color:var(--pk-text-faint);font-size:10.5px">（DOM 操作 / 抓包）</span></span>
+        <span class="pk-kbd">⌥ A</span>
+        <span class="pk-switch" id="pop-auth"></span>
+      </div>
+      <div class="pk-pop-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/></svg>
+        <span class="grow">键盘快捷键<span style="color:var(--pk-text-faint);font-size:10.5px">（⌥G / ⌥A）</span></span>
+        <span class="pk-switch" id="pop-hotkeys"></span>
+      </div>
+      <div class="pk-pop-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span class="grow">连接设置</span><span class="link">端口 9427 ›</span>
+      </div>
+      <div class="pk-pop-row">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18.36 6.64a9 9 0 1 1-12.73 0M12 2v10"/></svg>
+        <span class="grow">断开连接</span><span class="link">不再自动重连</span>
+      </div>
+    </div>
+    <div class="pk-pop-foot">读取类工具免授权 · 源码定位需页面接入开发态适配器（仅开发构建）</div>
+  </div>
+
+  <!-- 设计说明抽屉 -->
+  <div id="pk-notes" data-peek-ui>
+    <div class="pk-notes-head"><b>设计说明 · 现状 → 新稿</b><button class="pk-x" id="notes-close">✕</button></div>
+    <div class="pk-notes-body">
+      <div class="pk-note">
+        <h4><span class="n">1</span>统一视觉语言<span class="tagline">全局</span></h4>
+        <p class="old">现状：选取<b>绿</b>、对话<b>蓝</b>、高亮<b>紫</b>三套颜色，白底面板与页面风格脱节。</p>
+        <p class="new">新稿：<b>深色玻璃 HUD</b> 一套体系；<b>绿 = 源码定位</b>、<b>紫 = AI 对话</b>，色彩即模式，扫一眼就知道当前在哪个功能里。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">2</span>单一选取入口 + 模式状态条<span class="tagline">交互</span></h4>
+        <p class="old">现状：定位、对话是两个独立入口，用户要在<b>点之前</b>声明意图；模式只能从 popup 启动，进入后页面无提示。</p>
+        <p class="new">新稿：只留一个 <b>选取元素（⌥G）</b>入口——先选元素，意图在<b>结果卡</b>上再决定（看源码 / 问 AI）。对话不再有独立入口，唯一入口是结果卡的「问 AI」。顶部状态条呼吸灯 + <b>Esc 退出</b>常驻可见；MCP 连接状态在 Dock 常显。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">3</span>悬停体验：四角括号 + 信息卡 + 层级导航<span class="tagline">定位</span></h4>
+        <p class="old">现状：2px 实线框 + 一行 mono 小字，嵌套深的组件经常选不中想要的层级。</p>
+        <p class="new">新稿：<b>四角括号</b>轻框不遮挡内容；标签显示 <b>tag.class + 实时尺寸</b>；顶部 <b>DOM 面包屑</b>可点击，<b>↑ 选父级 / ↓ 钻子级 / ⏎ 确认</b>，键盘就能精确锁定层级（对齐 DevTools 检查习惯）。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">4</span>定位结果卡：从“一个标签”到“可行动”<span class="tagline">定位</span></h4>
+        <p class="old">现状：命中后只画紫框 + 22px 小标签，路径看不全、不能复制，结果主要给 MCP 侧。</p>
+        <p class="new">新稿：弹出<b>结果卡</b>：组件名、完整 <b>file:line:col</b>、<b>复制路径</b>、<b>在 VS Code 打开</b>，以及一键 <b>“问 AI”</b>——把定位结果直接带进对话面板，两个功能形成闭环。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">5</span>失败态设计：适配器未接入<span class="tagline">定位</span></h4>
+        <p class="old">现状：ADAPTER_NOT_FOUND 只回传给 MCP，页面上什么都不显示，用户不知道为什么不生效。</p>
+        <p class="new">新稿：琥珀色<b>失败卡</b>，直接给出接入代码 <b>installPeekReactAdapter(...)</b> 与“仅开发构建”提示。在本稿中点击页脚等无源码映射的区域即可看到该状态。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">6</span>对话面板：上下文 + 状态 + 流式回复<span class="tagline">对话</span></h4>
+        <p class="old">现状：标题栏只有一行 selector 文本；回复整段一次性砸进来；发送后无任何“AI 正在处理”反馈。</p>
+        <p class="new">新稿：<b>目标元素 chip</b>（tag + selector + 一键重选）；<b>MCP 连接状态</b>常显；<b>快捷提问 chips</b> 降低开口成本；回复带<b>打字指示器 + 流式光标</b>；保留拖拽 / 拉伸 / 大小窗。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">7</span>对话可最小化：浮球 + 未读角标<span class="tagline">对话</span></h4>
+        <p class="old">现状：面板只有“关闭”，关掉即丢上下文；等待 AI 回复时面板一直挡着页面。</p>
+        <p class="new">新稿：<b>最小化成浮球</b>，AI 回复到达时亮<b>未读角标</b>，点开继续聊，上下文不丢——配合 wait_for_user_message 的异步节奏。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">8</span>Popup 重设计：状态优先、模式即卡片<span class="tagline">Popup</span></h4>
+        <p class="old">现状：五个等宽按钮竖排，主功能和危险操作（断开）视觉权重相同。</p>
+        <p class="new">新稿：连接状态置顶；核心入口收敛为<b>一张「选取元素」大卡</b>（带 ⌥G 角标）；授权改为<b>开关</b>（⌥A）；端口 / 断开收进次级行。点 Dock 的「Popup」可预览。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">9</span>快捷键策略：全局带修饰键，模式内才用单键<span class="tagline">交互</span></h4>
+        <p class="old">初版问题：全局入口用单键 G / C。插件注入的是<b>任意宿主页面</b>，页面自身可能占用单键（如 GitHub 的 g 导航），且富文本 contenteditable 里打字会误触。</p>
+        <p class="new">新稿：全局入口统一 <b>⌥G 选取元素 / ⌥A 授权开关</b>，输入框与 contenteditable 聚焦时全部忽略；Popup 提供<b>快捷键总开关（默认开）</b>，关闭只屏蔽全局 ⌥ 组合，<b>Esc 与模式内按键保留</b>（显式模式接管键盘，Esc 是安全出口）。<b>↑↓ / ⏎</b> 仅在选取模式内生效。落地时全局键可走 Chrome commands 注册，获得浏览器级防冲突。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">10</span>Dock 可拖拽贴边 + 三段式隐藏<span class="tagline">交互</span></h4>
+        <p class="old">现状：无页面内常驻入口；若固定死在底部，会挡住宿主页面的底部内容（cookie 条、悬浮客服等）。</p>
+        <p class="new">新稿：抓 <b>⠿ 把手</b>自由拖拽，松手<b>磁吸最近的边</b>（左右边自动竖排）——不做完全自由悬浮，HUD 停在页面中间会永久挡内容，贴边也是隐藏的前提。点 <b>˅</b> 缩出屏幕只留 10px 发光边条；<b>悬停边条浮出预览，点击才正式恢复</b>，预览态下的点击不触发按钮功能，防误操作。</p>
+      </div>
+      <div class="pk-note">
+        <h4><span class="n">11</span>落地备注<span class="tagline">工程</span></h4>
+        <p>本稿为纯交互演示：AI 回复为模拟流式输出，源码映射来自演示页的 data 属性。落地时样式仍全部内联注入（内容脚本无构建依赖），配色收敛为 CSS 变量便于统一调整；↑↓ 层级导航与结果卡是纯 content.ts 增量，不需要动协议。</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="pk-toast" data-peek-ui><span class="ok">✓</span><span id="pk-toast-text"></span></div>
+</div>
+
+<script>
+/* ============================================================
+   Peek Web 交互稿 · 逻辑（原生 JS，无依赖）
+   ============================================================ */
+(function(){
+"use strict";
+const $ = (s)=>document.querySelector(s);
+const overlayRoot = $("#pk-overlay-root");
+const uiRoot = $("#pk-ui-root");
+const demo = $("#demo-page");
+
+const state = {
+  mode: null,            // 'locate' | 'chat' | null
+  hoverEl: null,
+  pinEl: null,
+  resultCard: null,
+  chatCtx: null,
+  chatMin: false,
+  chatSize: "small",
+  unread: 0,
+  aiBusy: false,
+  hotkeys: true,
+};
+
+/* ---------- 工具 ---------- */
+function isPeekUi(el){ return !el || el.closest("[data-peek-ui]") !== null; }
+function clamp(v,min,max){ return Math.min(Math.max(v,min),max); }
+function shortCls(el){
+  const c = (el.className && typeof el.className==="string") ? el.className.trim().split(/\s+/)[0] : "";
+  return c ? "."+c : (el.id ? "#"+el.id : "");
+}
+function labelOf(el){ return el.tagName.toLowerCase()+shortCls(el); }
+function cssPath(el){
+  if(el.id) return "#"+el.id;
+  const parts=[]; let cur=el;
+  while(cur && cur!==document.body && parts.length<4){
+    let p=cur.tagName.toLowerCase();
+    const c=(cur.className&&typeof cur.className==="string")?cur.className.trim().split(/\s+/)[0]:"";
+    if(c) p+="."+c;
+    parts.unshift(p); cur=cur.parentElement;
+  }
+  return parts.join(" > ");
+}
+function toast(text){
+  const t=$("#pk-toast"); $("#pk-toast-text").textContent=text;
+  t.classList.add("show");
+  clearTimeout(toast._t); toast._t=setTimeout(()=>t.classList.remove("show"),1800);
+}
+function placeNear(rect,w,h){
+  const vw=innerWidth,vh=innerHeight,m=10;
+  const cands=[
+    {x:clamp(rect.left,m,vw-w-m), y:rect.bottom+10},
+    {x:rect.right+10, y:clamp(rect.top,m,vh-h-m)},
+    {x:rect.left-w-10, y:clamp(rect.top,m,vh-h-m)},
+    {x:clamp(rect.left,m,vw-w-m), y:rect.top-h-10},
+  ];
+  const fit=cands.find(c=>c.x>=m&&c.y>=m&&c.x+w<=vw-m&&c.y+h<=vh-m);
+  return fit||{x:clamp(rect.left,m,vw-w-m),y:clamp(rect.bottom+10,m,vh-h-m)};
+}
+
+/* ---------- 悬停框 ---------- */
+let hoverBox=null,hoverTag=null;
+function ensureHover(){
+  if(hoverBox) return;
+  hoverBox=document.createElement("div");
+  hoverBox.className="pk-hover";
+  hoverBox.innerHTML='<div class="fill"></div>'+
+    '<div class="pk-corner tl"></div><div class="pk-corner tr"></div>'+
+    '<div class="pk-corner bl"></div><div class="pk-corner br"></div>'+
+    '<div class="pk-hover-tag"><span class="t"></span><span class="cls"></span><span class="size"></span></div>';
+  overlayRoot.appendChild(hoverBox);
+  hoverTag=hoverBox.querySelector(".pk-hover-tag");
+}
+function renderHover(el){
+  ensureHover();
+  hoverBox.className="pk-hover mode-"+state.mode;
+  const b=el.getBoundingClientRect();
+  hoverBox.style.left=(b.left-2)+"px"; hoverBox.style.top=(b.top-2)+"px";
+  hoverBox.style.width=(b.width+4)+"px"; hoverBox.style.height=(b.height+4)+"px";
+  hoverTag.querySelector(".t").textContent=el.tagName.toLowerCase();
+  hoverTag.querySelector(".cls").textContent=shortCls(el);
+  hoverTag.querySelector(".size").textContent=Math.round(b.width)+" × "+Math.round(b.height);
+  hoverTag.classList.toggle("below", b.top<40);
+  renderCrumbs(el);
+}
+function removeHover(){ hoverBox?.remove(); hoverBox=null; hoverTag=null; }
+
+/* ---------- 面包屑 ---------- */
+function renderCrumbs(el){
+  const box=$("#pk-crumbs"); box.innerHTML="";
+  const chain=[]; let cur=el;
+  while(cur && cur!==document.documentElement){ chain.unshift(cur); cur=cur.parentElement; }
+  const show=chain.slice(-5);
+  show.forEach((node,i)=>{
+    if(i>0){ const s=document.createElement("span"); s.className="sep"; s.textContent="›"; box.appendChild(s); }
+    const b=document.createElement("button");
+    b.textContent=node===document.body?"body":labelOf(node);
+    if(node===el) b.classList.add("cur");
+    b.addEventListener("click",()=>{ state.hoverEl=node; renderHover(node); });
+    box.appendChild(b);
+  });
+}
+
+/* ---------- 常驻选中框 ---------- */
+let pinBox=null;
+function setPin(el,mode){
+  clearPin();
+  state.pinEl=el;
+  pinBox=document.createElement("div");
+  pinBox.className="pk-pin mode-"+mode;
+  overlayRoot.appendChild(pinBox);
+  positionPin();
+}
+function positionPin(){
+  if(!pinBox||!state.pinEl) return;
+  if(!state.pinEl.isConnected){ pinBox.style.display="none"; return; }
+  const b=state.pinEl.getBoundingClientRect();
+  pinBox.style.display="";
+  pinBox.style.left=(b.left-2)+"px"; pinBox.style.top=(b.top-2)+"px";
+  pinBox.style.width=(b.width+4)+"px"; pinBox.style.height=(b.height+4)+"px";
+}
+function clearPin(){ pinBox?.remove(); pinBox=null; state.pinEl=null; }
+
+/* ---------- 模式条 / Dock ---------- */
+function setModeUI(){
+  const bar=$("#pk-modebar");
+  const dl=$("#dock-locate");
+  dl.classList.toggle("active-locate", state.mode!==null);
+  if(state.mode){
+    bar.classList.add("show");
+    bar.classList.toggle("mode-chat", state.mode==="chat");
+    $("#pk-mode-label").textContent = state.mode==="locate" ? "源码定位 · 点击元素" : "元素对话 · 点击元素";
+    $("#pk-welcome").style.display="none";
+    document.body.style.cursor="crosshair";
+  }else{
+    bar.classList.remove("show");
+    document.body.style.cursor="";
+    $("#pk-crumbs").innerHTML="";
+  }
+}
+
+/* ---------- 选取引擎 ---------- */
+function startMode(mode){
+  if(state.mode===mode){ stopMode(); return; }
+  closeResultCard();
+  state.mode=mode; state.hoverEl=null;
+  removeHover(); setModeUI();
+}
+function stopMode(){
+  state.mode=null; state.hoverEl=null;
+  removeHover(); setModeUI();
+}
+document.addEventListener("mousemove",(ev)=>{
+  if(!state.mode) return;
+  const el=ev.target;
+  if(isPeekUi(el)||!demo.contains(el)) return;
+  if(el===state.hoverEl) return;
+  state.hoverEl=el; renderHover(el);
+},true);
+
+document.addEventListener("click",(ev)=>{
+  if(!state.mode) return;
+  const el=ev.target;
+  if(isPeekUi(el)) return;
+  ev.preventDefault(); ev.stopPropagation();
+  const target=(el && demo.contains(el)) ? el : state.hoverEl;
+  if(!target) return;
+  const mode=state.mode;
+  stopMode();
+  if(mode==="locate") showLocateResult(target);
+  else openChat(target);
+},true);
+
+document.addEventListener("keydown",(ev)=>{
+  const ae=document.activeElement;
+  const typing = /^(INPUT|TEXTAREA)$/.test(ae?.tagName||"") || ae?.isContentEditable === true;
+  if(ev.key==="Escape"){
+    if(state.mode){ stopMode(); return; }
+    if($("#pk-notes").classList.contains("show")){ $("#pk-notes").classList.remove("show"); return; }
+    if(state.resultCard){ closeResultCard(); return; }
+    if($("#pk-popup").style.display==="block"){ $("#pk-popup").style.display="none"; return; }
+    return;
+  }
+  if(typing) return;
+  if(state.mode){
+    if(ev.key==="ArrowUp"){
+      ev.preventDefault();
+      const p=state.hoverEl?.parentElement;
+      if(p && p!==document.documentElement && demo.contains(p)){ state.hoverEl=p; renderHover(p); }
+      return;
+    }
+    if(ev.key==="ArrowDown"){
+      ev.preventDefault();
+      const c=state.hoverEl?.firstElementChild;
+      if(c){ state.hoverEl=c; renderHover(c); }
+      return;
+    }
+    if(ev.key==="Enter" && state.hoverEl){
+      ev.preventDefault();
+      const t=state.hoverEl, m=state.mode;
+      stopMode();
+      if(m==="locate") showLocateResult(t); else openChat(t);
+      return;
+    }
+  }
+  /* 全局入口：修饰键 ⌥ + 字母。用 ev.code 判定，避免 macOS 上 ⌥ 改变 ev.key（⌥G=©）；受快捷键总开关控制 */
+  if(state.hotkeys && ev.altKey && !ev.metaKey && !ev.ctrlKey){
+    if(ev.code==="KeyG"){ ev.preventDefault(); startMode("locate"); return; }
+    if(ev.code==="KeyA"){ ev.preventDefault(); toggleAuth(); return; }
+  }
+},true);
+
+/* 滚动 / 缩放时跟随 */
+let raf=null;
+function track(){ if(raf==null) raf=requestAnimationFrame(()=>{ raf=null; positionPin(); positionResultCard(); if(state.mode&&state.hoverEl) renderHover(state.hoverEl); }); }
+addEventListener("scroll",track,true);
+addEventListener("resize",track);
+
+/* ---------- 源码定位结果卡 ---------- */
+function closeResultCard(){
+  state.resultCard?.remove(); state.resultCard=null;
+  if(!chatVisible()) clearPin();
+}
+function positionResultCard(){
+  const card=state.resultCard;
+  if(!card||!state.pinEl) return;
+  const b=state.pinEl.getBoundingClientRect();
+  const p=placeNear(b,card.offsetWidth,card.offsetHeight);
+  card.style.left=p.x+"px"; card.style.top=p.y+"px";
+}
+function showLocateResult(el){
+  closeResultCard();
+  setPin(el,"locate");
+  const src=el.closest("[data-src]");
+  const card=document.createElement("div");
+  card.setAttribute("data-peek-ui","");
+  if(src){
+    const raw=src.getAttribute("data-src");
+    const [path,line,col]=raw.split(":");
+    const comp=src.getAttribute("data-comp")||labelOf(el);
+    const segs=path.split("/"); const file=segs.pop(); const dir=segs.join("/")+"/";
+    card.className="pk-card";
+    card.innerHTML=
+      '<div class="pk-card-head">'+
+        '<span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="#6ee7b7" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></span>'+
+        '<span class="comp">&lt;'+comp+'&gt;</span>'+
+        '<span class="conf">EXACT</span>'+
+        '<button class="pk-x" data-act="close">✕</button>'+
+      '</div>'+
+      '<div class="pk-src-path"><span class="dir">'+dir+'</span><span class="file">'+file+'</span><span class="pos">:'+line+':'+col+'</span></div>'+
+      '<div class="pk-src-meta"><span>元素 <b>'+labelOf(el)+'</b></span><span>匹配 <b>1 / 1</b></span><span>适配器 <b>react-dev</b></span></div>'+
+      '<div class="pk-card-actions">'+
+        '<button class="pk-btn" data-act="copy"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>复制路径</button>'+
+        '<button class="pk-btn" data-act="vscode"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>VS Code</button>'+
+        '<button class="pk-btn violet" data-act="ask"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>问 AI</button>'+
+      '</div>';
+    card.addEventListener("click",(ev)=>{
+      const act=ev.target.closest("[data-act]")?.getAttribute("data-act");
+      if(act==="close") closeResultCard();
+      if(act==="copy"){ navigator.clipboard?.writeText(raw).catch(()=>{}); toast("已复制 "+raw); }
+      if(act==="vscode") toast("已唤起 VS Code 打开 "+file+":"+line+"（演示）");
+      if(act==="ask"){ const t=state.pinEl; closeResultCard(); openChat(t); }
+    });
+  }else{
+    card.className="pk-card error";
+    card.innerHTML=
+      '<div class="pk-card-head">'+
+        '<span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></span>'+
+        '<span class="comp">未找到源码映射</span>'+
+        '<span class="conf">ADAPTER</span>'+
+        '<button class="pk-x" data-act="close">✕</button>'+
+      '</div>'+
+      '<div class="pk-err-body">该区域没有接入 Peek 定位适配器（或不是组件渲染节点）。React 18 项目请在<b style="color:var(--pk-text)">开发入口</b>接入：'+
+        '<code>installPeekReactAdapter({ appId, rootDir })</code>'+
+        '<div style="margin-top:7px;color:var(--pk-text-faint);font-size:11px">仅开发构建启用，生产环境自动关闭。</div>'+
+      '</div>'+
+      '<div class="pk-card-actions">'+
+        '<button class="pk-btn" data-act="docs">查看接入文档</button>'+
+        '<button class="pk-btn violet" data-act="ask">仍要问 AI（带 DOM 上下文）</button>'+
+      '</div>';
+    card.addEventListener("click",(ev)=>{
+      const act=ev.target.closest("[data-act]")?.getAttribute("data-act");
+      if(act==="close") closeResultCard();
+      if(act==="docs") toast("打开接入文档（演示）");
+      if(act==="ask"){ const t=state.pinEl; closeResultCard(); openChat(t); }
+    });
+  }
+  uiRoot.appendChild(card);
+  state.resultCard=card;
+  positionResultCard();
+}
+
+/* ---------- AI 对话面板 ---------- */
+let chatPanel=null;
+function chatVisible(){ return chatPanel && !state.chatMin; }
+function buildCtx(el){
+  const src=el.closest("[data-src]");
+  return {
+    el, tag:el.tagName.toLowerCase(), sel:cssPath(el),
+    text:(el.textContent||"").trim().slice(0,60),
+    src:src?src.getAttribute("data-src"):null,
+    comp:src?src.getAttribute("data-comp"):null,
+  };
+}
+function openChat(el){
+  state.chatCtx=buildCtx(el);
+  setPin(el,"chat");
+  if(chatPanel){
+    refreshTarget();
+    addMsg("sys","已切换目标元素：<"+state.chatCtx.tag+"> "+state.chatCtx.sel);
+    unminimize();
+    return;
+  }
+  chatPanel=document.createElement("div");
+  chatPanel.id="pk-chat"; chatPanel.setAttribute("data-peek-ui","");
+  chatPanel.innerHTML=
+    '<div class="pk-chat-head" id="pk-chat-drag">'+
+      '<span class="avatar">✦</span>'+
+      '<span class="pk-chat-title">元素对话</span>'+
+      '<span class="pk-chat-status"><span class="dot"></span><span id="pk-chat-conn">MCP 已连接 · AI 会话等待中</span></span>'+
+      '<button class="pk-icon-btn" id="pk-chat-size" title="小窗 / 大窗"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></button>'+
+      '<button class="pk-icon-btn" id="pk-chat-min" title="最小化">—</button>'+
+      '<button class="pk-icon-btn" id="pk-chat-close" title="关闭">✕</button>'+
+    '</div>'+
+    '<div class="pk-target"><span class="tag" id="pk-t-tag"></span><span class="sel" id="pk-t-sel"></span><button class="repick" id="pk-t-repick">重选元素</button></div>'+
+    '<div class="pk-chat-list" id="pk-chat-list"></div>'+
+    '<div class="pk-chips" id="pk-chips">'+
+      '<button class="pk-chip">这个元素是干什么的？</button>'+
+      '<button class="pk-chip">源码在哪个文件？</button>'+
+      '<button class="pk-chip">把它改成品牌紫</button>'+
+      '<button class="pk-chip">样式为什么没生效？</button>'+
+    '</div>'+
+    '<div class="pk-chat-input">'+
+      '<textarea id="pk-chat-ta" placeholder="问问 AI 这个元素…（Enter 发送，Shift+Enter 换行）"></textarea>'+
+      '<button class="pk-send" id="pk-chat-send" title="发送"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg></button>'+
+    '</div>'+
+    '<div class="pk-resize" id="pk-chat-resize"></div>';
+  uiRoot.appendChild(chatPanel);
+  applyChatSize();
+  const b=el.getBoundingClientRect();
+  const p=placeNear(b,chatPanel.offsetWidth,chatPanel.offsetHeight);
+  chatPanel.style.left=p.x+"px"; chatPanel.style.top=p.y+"px";
+  refreshTarget();
+  addMsg("sys","消息将发送给正在等待的 AI 会话（wait_for_user_message）");
+
+  $("#pk-chat-close").addEventListener("click",closeChat);
+  $("#pk-chat-min").addEventListener("click",minimizeChat);
+  $("#pk-chat-size").addEventListener("click",()=>{
+    state.chatSize=state.chatSize==="small"?"large":"small";
+    applyChatSize();
+  });
+  $("#pk-t-repick").addEventListener("click",()=>startMode("chat"));
+  $("#pk-chips").addEventListener("click",(ev)=>{
+    const chip=ev.target.closest(".pk-chip");
+    if(chip) sendChat(chip.textContent);
+  });
+  const ta=$("#pk-chat-ta");
+  const doSend=()=>{ const v=ta.value.trim(); if(!v) return; ta.value=""; sendChat(v); };
+  $("#pk-chat-send").addEventListener("click",doSend);
+  ta.addEventListener("keydown",(ev)=>{
+    ev.stopPropagation();
+    if(ev.key==="Enter"&&!ev.shiftKey){ ev.preventDefault(); doSend(); }
+    if(ev.key==="Escape"){ ev.preventDefault(); ta.blur(); }
+  });
+  attachChatDrag(); attachChatResize();
+  ta.focus();
+}
+function refreshTarget(){
+  if(!chatPanel||!state.chatCtx) return;
+  $("#pk-t-tag").textContent="<"+state.chatCtx.tag+">";
+  const sel=$("#pk-t-sel");
+  sel.textContent=state.chatCtx.sel;
+  sel.title=state.chatCtx.text;
+}
+function applyChatSize(){
+  const s=state.chatSize==="small"?{w:360,h:380}:{w:560,h:480};
+  chatPanel.style.width=s.w+"px"; chatPanel.style.height=s.h+"px";
+  const x=parseFloat(chatPanel.style.left)||10, y=parseFloat(chatPanel.style.top)||10;
+  chatPanel.style.left=clamp(x,8,innerWidth-s.w-8)+"px";
+  chatPanel.style.top=clamp(y,8,innerHeight-s.h-8)+"px";
+}
+function closeChat(){
+  chatPanel?.remove(); chatPanel=null;
+  state.chatCtx=null; state.chatMin=false; state.unread=0;
+  $("#pk-chat-orb").style.display="none";
+  if(!state.resultCard) clearPin();
+}
+function minimizeChat(){
+  state.chatMin=true; chatPanel.style.display="none";
+  const orb=$("#pk-chat-orb"); orb.style.display="flex";
+  updateUnread();
+}
+function unminimize(){
+  state.chatMin=false; state.unread=0; updateUnread();
+  chatPanel.style.display="flex";
+  $("#pk-chat-orb").style.display="none";
+  positionChatNearPin();
+}
+function positionChatNearPin(){
+  if(!chatPanel||!state.pinEl) return;
+  const b=state.pinEl.getBoundingClientRect();
+  const p=placeNear(b,chatPanel.offsetWidth,chatPanel.offsetHeight);
+  chatPanel.style.left=p.x+"px"; chatPanel.style.top=p.y+"px";
+}
+function updateUnread(){
+  const badge=$("#pk-chat-orb .unread");
+  badge.style.display=state.unread>0?"flex":"none";
+  badge.textContent=state.unread;
+}
+$("#pk-chat-orb").addEventListener("click",unminimize);
+
+function addMsg(role,text){
+  const list=$("#pk-chat-list");
+  const div=document.createElement("div");
+  div.className="pk-msg "+role;
+  div.textContent=text;
+  list.appendChild(div);
+  list.scrollTop=list.scrollHeight;
+  return div;
+}
+function sendChat(text){
+  if(!state.chatCtx){ addMsg("sys","请先重选元素"); return; }
+  addMsg("user",text);
+  if(state.aiBusy){ addMsg("sys","AI 正在回复上一条，请稍候…"); return; }
+  state.aiBusy=true;
+  $("#pk-chat-conn").textContent="AI 正在思考…";
+  const list=$("#pk-chat-list");
+  const holder=document.createElement("div");
+  holder.className="pk-msg ai";
+  holder.innerHTML='<span class="pk-typing"><i></i><i></i><i></i></span>';
+  list.appendChild(holder); list.scrollTop=list.scrollHeight;
+  const reply=makeReply(text,state.chatCtx);
+  setTimeout(()=>{
+    holder.innerHTML="";
+    const span=document.createElement("span");
+    const caret=document.createElement("span"); caret.className="pk-caret";
+    holder.append(span,caret);
+    let i=0;
+    const timer=setInterval(()=>{
+      i+=2+Math.floor(Math.random()*3);
+      span.textContent=reply.slice(0,i);
+      list.scrollTop=list.scrollHeight;
+      if(i>=reply.length){
+        clearInterval(timer); caret.remove();
+        state.aiBusy=false;
+        $("#pk-chat-conn").textContent="MCP 已连接 · AI 会话等待中";
+        if(state.chatMin){ state.unread++; updateUnread(); }
+      }
+    },28);
+  },700+Math.random()*500);
+}
+function makeReply(q,ctx){
+  const el="<"+ctx.tag+">";
+  if(/干什么|是什么|作用/.test(q)){
+    return "这是页面上的 "+el+" 元素"+(ctx.comp?"，对应组件 <"+ctx.comp+">":"")+"。\n\n从 DOM 上下文看，它的文本是「"+(ctx.text||"(空)")+"」，选择器为 "+ctx.sel+"。它属于"+(ctx.comp?"该组件的渲染输出":"页面静态结构")+"，如需调整文案或行为，建议直接改对应源码而不是运行时 DOM。";
+  }
+  if(/源码|文件|哪/.test(q)&&/源码|文件/.test(q)){
+    return ctx.src
+      ? "已定位到源码：\n"+ctx.src+"\n\n匹配级别 EXACT（fiber 精确命中）。你可以在编辑器里打开该位置；如果要我直接给出修改建议，告诉我期望的行为即可。"
+      : "该元素没有源码映射（页面未接入定位适配器，或它是静态节点）。我可以基于它的 DOM 结构 "+ctx.sel+" 给出修改建议，但无法精确到文件行号。";
+  }
+  if(/品牌紫|改成|颜色/.test(q)){
+    return "可以。目标 "+el+" 当前主色来自组件样式。建议改法：\n\n1. 找到 "+(ctx.src||ctx.sel)+" 对应的样式定义；\n2. 将主色替换为品牌紫 #7C5CFF（hover 态建议 #8B6FFF）；\n3. 注意同步更新 box-shadow 里的 rgba 颜色，保持光晕一致。\n\n这是修改建议（本交互稿不真正改页面）。需要我输出 diff 吗？";
+  }
+  if(/样式|生效|居中/.test(q)){
+    return "排查思路（按命中概率排序）：\n\n1. 选择器优先级：检查是否被更高 specificity 的规则覆盖；\n2. 构建链路：dev 样式是否走了 HMR，缓存是否失效；\n3. 条件渲染：该节点 "+ctx.sel+" 可能在当前状态下根本没有挂载对应 class。\n\n把这个元素的 computedStyle 发给我（dom_read 支持），我可以进一步收敛原因。";
+  }
+  return "收到。当前对话目标是 "+el+"（"+ctx.sel+"）。\n\n我会带着这个元素的 outerHTML 与位置信息去分析。补充一下你的预期效果或遇到的问题现象，我可以给出更具体的方案。";
+}
+
+/* 拖拽 / 拉伸 */
+function attachChatDrag(){
+  const head=$("#pk-chat-drag");
+  head.addEventListener("mousedown",(e)=>{
+    if(e.target.closest("button")) return;
+    e.preventDefault();
+    const sx=e.clientX, sy=e.clientY, bx=chatPanel.offsetLeft, by=chatPanel.offsetTop;
+    const move=(ev)=>{
+      chatPanel.style.left=clamp(bx+ev.clientX-sx,0,innerWidth-chatPanel.offsetWidth)+"px";
+      chatPanel.style.top=clamp(by+ev.clientY-sy,0,innerHeight-chatPanel.offsetHeight)+"px";
+    };
+    const up=()=>{ removeEventListener("mousemove",move); removeEventListener("mouseup",up); };
+    addEventListener("mousemove",move); addEventListener("mouseup",up);
+  });
+}
+function attachChatResize(){
+  $("#pk-chat-resize").addEventListener("mousedown",(e)=>{
+    e.preventDefault(); e.stopPropagation();
+    const sx=e.clientX, sy=e.clientY, bw=chatPanel.offsetWidth, bh=chatPanel.offsetHeight;
+    const move=(ev)=>{
+      chatPanel.style.width=clamp(bw+ev.clientX-sx,300,innerWidth-16)+"px";
+      chatPanel.style.height=clamp(bh+ev.clientY-sy,240,innerHeight-16)+"px";
+    };
+    const up=()=>{ removeEventListener("mousemove",move); removeEventListener("mouseup",up); };
+    addEventListener("mousemove",move); addEventListener("mouseup",up);
+  });
+}
+
+/* ---------- Dock：自由拖拽 + 四边磁吸 + 贴边隐藏 ---------- */
+const dock=$("#pk-dock");
+const dockState={edge:"bottom",along:innerWidth/2,hidden:false,preview:false};
+const HIDE_ARROW={bottom:"˅",top:"˄",left:"‹",right:"›"};
+function dockTransform(){
+  const w=dock.offsetWidth,h=dock.offsetHeight;
+  let t="none";
+  if(dockState.hidden&&!dockState.preview){
+    t={bottom:"translateY("+(h-10)+"px)",top:"translateY("+(-(h-10))+"px)",
+       left:"translateX("+(-(w-10))+"px)",right:"translateX("+(w-10)+"px)"}[dockState.edge];
+  }
+  dock.style.transform=t;
+  dock.classList.toggle("stowed",dockState.hidden&&!dockState.preview);
+}
+function dockApply(){
+  const vertical=dockState.edge==="left"||dockState.edge==="right";
+  dock.classList.toggle("vertical",vertical);
+  const w=dock.offsetWidth,h=dock.offsetHeight; // 方向切换后重新量
+  let x,y;
+  if(vertical){
+    y=clamp(dockState.along-h/2,8,innerHeight-h-8);
+    x=dockState.edge==="left"?10:innerWidth-w-10;
+  }else{
+    x=clamp(dockState.along-w/2,8,innerWidth-w-8);
+    y=dockState.edge==="top"?10:innerHeight-h-10;
+  }
+  dock.style.left=x+"px"; dock.style.top=y+"px";
+  $("#dock-hide").textContent=HIDE_ARROW[dockState.edge];
+  dockTransform();
+}
+/* 拖拽：品牌区是把手；过程自由，松手吸最近的边 */
+$("#dock-grip").addEventListener("mousedown",(e)=>{
+  if(dockState.hidden) return;
+  e.preventDefault();
+  const sx=e.clientX,sy=e.clientY,bx=dock.offsetLeft,by=dock.offsetTop;
+  let moved=false;
+  dock.classList.add("dragging");
+  dock.style.transform="none";
+  const move=(ev)=>{
+    moved=true;
+    dock.style.left=clamp(bx+ev.clientX-sx,-dock.offsetWidth+40,innerWidth-40)+"px";
+    dock.style.top=clamp(by+ev.clientY-sy,0,innerHeight-30)+"px";
+  };
+  const up=()=>{
+    removeEventListener("mousemove",move); removeEventListener("mouseup",up);
+    dock.classList.remove("dragging");
+    if(!moved){ dockApply(); return; }
+    const cx=dock.offsetLeft+dock.offsetWidth/2, cy=dock.offsetTop+dock.offsetHeight/2;
+    const dist={left:cx,right:innerWidth-cx,top:cy,bottom:innerHeight-cy};
+    dockState.edge=Object.keys(dist).reduce((a,b)=>dist[a]<dist[b]?a:b);
+    dockState.along=(dockState.edge==="left"||dockState.edge==="right")?cy:cx;
+    dockApply();
+  };
+  addEventListener("mousemove",move); addEventListener("mouseup",up);
+});
+/* 隐藏 / 悬停浮出 / 点击恢复 */
+$("#dock-hide").addEventListener("click",()=>{
+  dockState.hidden=true; dockState.preview=false; dockTransform();
+});
+dock.addEventListener("mouseenter",()=>{
+  if(dockState.hidden){ dockState.preview=true; dockTransform(); }
+});
+dock.addEventListener("mouseleave",()=>{
+  if(dockState.hidden){ dockState.preview=false; dockTransform(); }
+});
+dock.addEventListener("click",(ev)=>{
+  if(!dockState.hidden) return;
+  // 隐藏预览态下的第一次点击只做恢复，不触发按钮功能
+  ev.stopPropagation(); ev.preventDefault();
+  dockState.hidden=false; dockState.preview=false; dockApply();
+},true);
+addEventListener("resize",dockApply);
+dockApply();
+
+/* ---------- Dock / Popup / Notes ---------- */
+$("#dock-locate").addEventListener("click",()=>startMode("locate"));
+$("#pk-esc-btn").addEventListener("click",stopMode);
+$("#dock-popup").addEventListener("click",()=>{
+  const p=$("#pk-popup");
+  p.style.display=p.style.display==="block"?"none":"block";
+});
+$("#pop-locate").addEventListener("click",()=>{ $("#pk-popup").style.display="none"; startMode("locate"); });
+function toggleAuth(){
+  const sw=$("#pop-auth");
+  sw.classList.toggle("off");
+  toast(sw.classList.contains("off")?"已取消当前标签页授权":"已授权当前标签页（DOM 操作 / 抓包）");
+}
+$("#pop-auth").addEventListener("click",toggleAuth);
+function toggleHotkeys(){
+  state.hotkeys=!state.hotkeys;
+  $("#pop-hotkeys").classList.toggle("off",!state.hotkeys);
+  toast(state.hotkeys?"键盘快捷键已开启":"键盘快捷键已关闭（Esc 与模式内按键仍可用）");
+}
+$("#pop-hotkeys").addEventListener("click",toggleHotkeys);
+$("#dock-notes").addEventListener("click",()=>$("#pk-notes").classList.toggle("show"));
+$("#notes-close").addEventListener("click",()=>$("#pk-notes").classList.remove("show"));
+})();
+</script>
+</body>
+</html>

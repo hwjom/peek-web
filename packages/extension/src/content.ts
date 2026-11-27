@@ -3,6 +3,8 @@ import type {
   ElementRef,
   ElementSourceInfo,
   ImageItem,
+  PresenceInfo,
+  PresenceState,
   SourceLocation,
   ToolError,
   UserElementContext,
@@ -41,6 +43,20 @@ function init(): void {
       .catch((e) => sendResponse(err('INTERNAL_ERROR', e instanceof Error ? e.message : String(e))));
     return true; // async sendResponse
   });
+
+  // presence 心跳快照：更新标题栏状态徽章；挂断时追加系统气泡
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === 'presence') updatePresence(msg.payload as PresenceInfo);
+  });
+
+  // 心跳新鲜度兜底：12s 未更新按离线降级（正常由 background 在 WS 断开时推送 gone）
+  setInterval(() => {
+    if (!currentPresence || !chatPanelRoot()) return;
+    if (currentPresence.state !== 'gone' && Date.now() - lastPresenceAt > 12_000) {
+      currentPresence = { ...currentPresence, state: 'gone', reason: 'disconnected' };
+      updatePresenceBadge(currentPresence);
+    }
+  }, 3_000);
 
   function resolveElement(r: Record<string, any>): { el: Element } | { error: ContentResponse } {
     if (r.elementId) {
@@ -799,6 +815,10 @@ function init(): void {
   let chatHoverBox: HTMLDivElement | null = null;
   let chatContext: UserElementContext | null = null;
 
+  // AI 会话在线状态（presence 心跳）
+  let currentPresence: PresenceInfo | null = null;
+  let lastPresenceAt = 0;
+
   /** 生成尽量稳定且唯一的 CSS 选择器：优先唯一 id，否则 nth-of-type 路径（最多 6 层） */
   function cssPath(el: Element): string {
     if (el.id) {
@@ -959,6 +979,39 @@ function init(): void {
     return true;
   }
 
+  const PRESENCE_UI: Record<PresenceState, { dot: string; label: string }> = {
+    waiting: { dot: '#2da44e', label: 'AI 等待中' },
+    idle: { dot: '#8b949e', label: 'AI 空闲' },
+    gone: { dot: '#cf222e', label: 'AI 已结束' },
+  };
+
+  function updatePresenceBadge(info: PresenceInfo): void {
+    const panel = chatPanelRoot();
+    const badge = panel?.querySelector('#__peek_chat_presence__') as HTMLSpanElement | null;
+    if (!badge) return;
+    const ui = PRESENCE_UI[info.state];
+    badge.textContent = '';
+    const dot = document.createElement('span');
+    dot.style.cssText =
+      `width:7px;height:7px;border-radius:50%;background:${ui.dot};display:inline-block;`;
+    const label = document.createElement('span');
+    label.textContent = ui.label;
+    badge.append(dot, label);
+  }
+
+  function updatePresence(info: PresenceInfo): void {
+    const prev = currentPresence?.state;
+    currentPresence = info;
+    lastPresenceAt = Date.now();
+    updatePresenceBadge(info);
+    if (info.state === 'gone' && prev !== 'gone') {
+      appendChatBubble(
+        'system',
+        info.reason === 'disconnected' ? '与本地 MCP 服务断开连接' : 'AI 已结束等待',
+      );
+    }
+  }
+
   function refreshChatTarget(panel: HTMLDivElement): void {
     const target = panel.querySelector('#__peek_chat_target__') as HTMLDivElement | null;
     if (target && chatContext) {
@@ -1108,6 +1161,11 @@ function init(): void {
       const title = document.createElement('span');
       title.textContent = '元素对话 → AI';
       title.style.cssText = 'font-weight:600;font-size:12px;flex:none;';
+      const presence = document.createElement('span');
+      presence.id = '__peek_chat_presence__';
+      presence.style.cssText =
+        'flex:none;display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#57606a;';
+      if (currentPresence) updatePresenceBadge(currentPresence);
       const target = document.createElement('div');
       target.id = '__peek_chat_target__';
       target.style.cssText =
@@ -1142,7 +1200,7 @@ function init(): void {
         'flex:none;width:22px;height:22px;border:none;background:transparent;cursor:pointer;' +
         'font-size:16px;line-height:1;color:#57606a;';
       close.addEventListener('click', () => closeChatPanel());
-      header.append(title, target, toggle, repick, close);
+      header.append(title, presence, target, toggle, repick, close);
 
       const list = document.createElement('div');
       list.id = '__peek_chat_list__';

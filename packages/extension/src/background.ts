@@ -89,6 +89,10 @@ async function connect(): Promise<void> {
       p.resolve({ ok: msg.ok, data: msg.data, error: msg.error });
       return;
     }
+    if (msg.kind === 'event') {
+      if (msg.event === 'presence') broadcastPresence(msg.payload);
+      return;
+    }
     // pong / 其他忽略
   };
   ws.onclose = () => {
@@ -96,6 +100,10 @@ async function connect(): Promise<void> {
     stopPing();
     ws = null;
     failPendingRequests();
+    broadcastPresence({
+      state: 'gone', reason: 'disconnected', waitingCount: 0,
+      activeWaitId: null, updatedAt: Date.now(),
+    });
     scheduleReconnect();
   };
   ws.onerror = () => ws?.close();
@@ -152,6 +160,16 @@ function sendRequest(
     }, REQUEST_TIMEOUT_MS);
     pendingRequests.set(id, { resolve, timer });
     ws!.send(JSON.stringify({ kind: 'request', id, request, params }));
+  });
+}
+
+/** 把 presence 快照广播到所有已注入内容脚本的标签页 */
+function broadcastPresence(payload: unknown): void {
+  chrome.tabs.query({}, (tabs) => {
+    for (const t of tabs) {
+      if (t.id === undefined) continue;
+      chrome.tabs.sendMessage(t.id, { type: 'presence', payload }).catch(() => {});
+    }
   });
 }
 

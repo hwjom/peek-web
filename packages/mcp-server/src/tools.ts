@@ -910,12 +910,14 @@ export function registerTools(
         timeoutSec: z.number().optional().default(60).describe('等待上限秒数，默认 60，范围 1~180'),
       },
     },
-    async ({ timeoutSec }) => {
+    async ({ timeoutSec }, extra: { signal: AbortSignal }) => {
       const ms = Math.min(Math.max(timeoutSec ?? 60, 1), 180) * 1000;
-      const msgs = await messages.wait(ms);
+      const { messages: list, reason } = await messages.wait(ms, extra.signal);
       return toMcp(ok({
-        messages: msgs,
-        timedOut: msgs.length === 0,
+        messages: list,
+        reason,
+        timedOut: reason === 'timeout',
+        aborted: reason === 'aborted',
         pendingCount: messages.pendingCount,
       }));
     },
