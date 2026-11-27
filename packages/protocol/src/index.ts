@@ -20,6 +20,9 @@ export type ErrorCode =
   | 'DOWNLOAD_FAILED'
   | 'RESTRICTED_PAGE'
   | 'INVALID_ARGUMENT'
+  | 'ADAPTER_NOT_FOUND'
+  | 'WORKSPACE_NOT_FOUND'
+  | 'EDITOR_LAUNCH_FAILED'
   | 'INTERNAL_ERROR';
 
 export interface ToolError {
@@ -85,6 +88,59 @@ export interface NetworkRequestSummary {
   responseHeaders?: Record<string, string>;
 }
 
+// ---------------- 双向源码定位 ----------------
+
+/** 证据等级：EXACT=节点自身 JSX 源码位置；COMPONENT=最近组件级位置；UNRESOLVED=无映射 */
+export type SourceEvidence = 'EXACT' | 'COMPONENT' | 'UNRESOLVED';
+
+export interface SourceLocation {
+  /** 项目相对路径（如 src/components/Amount.tsx），绝对路径只存在于本机服务 */
+  filePath: string;
+  line: number;
+  column: number | null;
+  componentName: string | null;
+  evidence: Exclude<SourceEvidence, 'UNRESOLVED'>;
+}
+
+/** 页面 -> 源码：单个元素的定位结果 */
+export interface ElementSourceInfo {
+  appId: string | null;
+  framework: string;
+  evidence: SourceEvidence;
+  primary: SourceLocation | null;
+  /** 父组件链（由近到远），用于通用组件上钻到业务传参处 */
+  componentChain: SourceLocation[];
+  /** UNRESOLVED 时的原因，如 NO_SOURCE_MAPPING */
+  reason: string | null;
+}
+
+/** 源码 -> 页面：反查匹配范围 */
+export type SourceMatchScope = 'POSITION' | 'LINE' | 'FILE';
+
+export interface SourceElementMatch {
+  element: ElementRef;
+  source: SourceLocation;
+}
+
+/** 源码 -> 页面：反查结果 */
+export interface SourceElementsResult {
+  appId: string | null;
+  /** EXACT=按节点自身源码命中；COMPONENT=按组件级源码命中；NONE=无匹配 */
+  matchLevel: 'EXACT' | 'COMPONENT' | 'NONE';
+  scope: SourceMatchScope | null;
+  matches: SourceElementMatch[];
+  total: number;
+  /** NONE 时的原因：FILE_NOT_IN_MAPPING / POSITION_NOT_RENDERED */
+  reason: string | null;
+}
+
+/** 页面内定位适配器 <-> 内容脚本的 window.postMessage 契约 */
+export const LOCATOR_MSG_REQ = '__peekLocatorReq';
+export const LOCATOR_MSG_RES = '__peekLocatorRes';
+/** 适配器给目标/命中元素打的临时标记属性，内容脚本读取后立即移除 */
+export const LOCATOR_TARGET_ATTR = 'data-peek-loc-target';
+export const LOCATOR_MARK_ATTR = 'data-peek-loc-mark';
+
 export type ImageSource = 'dom' | 'network';
 
 export interface ImageItem {
@@ -118,7 +174,7 @@ export interface ResultMsg {
 }
 export interface EventMsg {
   kind: 'event';
-  event: 'network-request' | 'capture-stopped' | 'ext-ready';
+  event: 'network-request' | 'capture-stopped' | 'ext-ready' | 'locator-pick';
   payload: unknown;
 }
 export interface PongMsg {
@@ -154,7 +210,12 @@ export type ExtensionCommand =
   | 'network_get'
   | 'network_stop'
   | 'image_dom_list'
-  | 'fetch_blob';
+  | 'fetch_blob'
+  | 'locator_probe'
+  | 'locator_from_element'
+  | 'locator_from_source'
+  | 'locator_pick'
+  | 'locator_highlight_clear';
 
 export type BridgeMessage =
   | HelloMsg
@@ -175,7 +236,12 @@ export interface ContentRequest {
     | 'dom_read'
     | 'dom_action'
     | 'image_dom_list'
-    | 'fetch_blob';
+    | 'fetch_blob'
+    | 'locator_probe'
+    | 'locator_from_element'
+    | 'locator_from_source'
+    | 'locator_pick'
+    | 'locator_highlight_clear';
   [key: string]: unknown;
 }
 

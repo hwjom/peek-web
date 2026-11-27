@@ -1,4 +1,17 @@
-import type { ContentResponse, ElementRef, ImageItem, ToolError } from '@peek/protocol';
+import type {
+  ContentResponse,
+  ElementRef,
+  ElementSourceInfo,
+  ImageItem,
+  SourceLocation,
+  ToolError,
+} from '@peek/protocol';
+import {
+  LOCATOR_MSG_REQ,
+  LOCATOR_MSG_RES,
+  LOCATOR_TARGET_ATTR,
+  LOCATOR_MARK_ATTR,
+} from '@peek/protocol';
 
 declare global {
   interface Window {
@@ -269,8 +282,312 @@ function init(): void {
         };
       }
 
+      // ---------------- 双向源码定位 ----------------
+
+      case 'locator_probe': {
+        const probe = await askAdapter('probe', {});
+        if (!probe.ok) return { ok: false, error: probe.error };
+        return { ok: true, data: probe.data };
+      }
+
+      case 'locator_from_element': {
+        const resolved = resolveElement(r);
+        if ('error' in resolved) return resolved.error;
+        const marker = `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+        resolved.el.setAttribute(LOCATOR_TARGET_ATTR, marker);
+        const res = await askAdapter('resolveElement', { marker });
+        resolved.el.removeAttribute(LOCATOR_TARGET_ATTR);
+        if (!res.ok) return { ok: false, error: res.error };
+        return { ok: true, data: { info: res.data, documentToken } };
+      }
+
+      case 'locator_from_source': {
+        const marker = `m${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+        const res = await askAdapter('resolveSource', {
+          filePath: r.filePath,
+          line: r.line,
+          column: r.column,
+          limit: r.limit ?? 20,
+          marker,
+        });
+        if (!res.ok) return { ok: false, error: res.error };
+        const d = res.data as {
+          appId: string | null;
+          matchLevel: 'EXACT' | 'COMPONENT' | 'NONE';
+          scope: 'POSITION' | 'LINE' | 'FILE' | null;
+          marks: Array<{ mark: string; source: SourceLocation }>;
+          total: number;
+          reason: string | null;
+        };
+        const matches: Array<{ element: ElementRef; source: SourceLocation }> = [];
+        for (const m of d.marks) {
+          const el = document.querySelector(`[${LOCATOR_MARK_ATTR}="${m.mark}"]`);
+          if (!el) continue;
+          el.removeAttribute(LOCATOR_MARK_ATTR);
+          const elementId = `el_${++counter}`;
+          registry.set(elementId, el);
+          const b = el.getBoundingClientRect();
+          matches.push({
+            element: {
+              elementId,
+              tabId: 0,
+              documentToken,
+              selector: `[${LOCATOR_MARK_ATTR}]`,
+              tagName: el.tagName.toLowerCase(),
+              textPreview: (el.textContent ?? '').trim().slice(0, 80),
+              rect: { x: b.x, y: b.y, width: b.width, height: b.height },
+            },
+            source: m.source,
+          });
+        }
+        if (r.highlight !== false && matches.length > 0) {
+          drawHighlights(
+            matches.map((m) => ({
+              rect: m.element.rect!,
+              label: `${m.source.filePath}:${m.source.line}`,
+            })),
+            (r.highlightMs as number) ?? 8000,
+          );
+        }
+        return {
+          ok: true,
+          data: {
+            appId: d.appId,
+            matchLevel: d.matchLevel,
+            scope: d.scope,
+            matchCount: matches.length,
+            total: d.total,
+            reason: d.reason,
+            matches,
+            documentToken,
+          },
+        };
+      }
+
+      case 'locator_pick': {
+        const action = (r.action as string) ?? 'start';
+        if (action === 'stop') {
+          stopPick();
+          return { ok: true, data: { picking: false } };
+        }
+        const probe = await askAdapter('probe', {});
+        if (!probe.ok) return { ok: false, error: probe.error };
+        startPick();
+        return {
+          ok: true,
+          data: {
+            picking: true,
+            adapter: probe.data,
+            hint: '在页面上点击目标元素即可定位源码；按 Esc 取消。',
+          },
+        };
+      }
+
+      case 'locator_highlight_clear': {
+        clearHighlights();
+        return { ok: true, data: { cleared: true } };
+      }
+
       default:
         return err('INVALID_ARGUMENT', `未知内容脚本请求: ${r.type}`);
     }
+  }
+
+  // ---------------- 定位适配器桥（内容脚本隔离世界 <-> 页面主世界） ----------------
+
+  let msgSeq = 0;
+  function askAdapter(
+    op: string,
+    params: Record<string, unknown>,
+    timeoutMs = 2000,
+  ): Promise<{ ok: true; data: unknown } | { ok: false; error: ToolError }> {
+    return new Promise((resolve) => {
+      const id = `loc_${++msgSeq}_${Date.now()}`;
+      const timer = setTimeout(() => {
+        window.removeEventListener('message', listener);
+        resolve({
+          ok: false,
+          error: {
+            code: 'ADAPTER_NOT_FOUND',
+            message:
+              '页面未安装 Peek 定位适配器（或无响应）。React 18 项目需在开发入口调用 ' +
+              'installPeekReactAdapter({ appId, rootDir })，且仅开发构建启用。',
+          },
+        });
+      }, timeoutMs);
+      const listener = (ev: MessageEvent): void => {
+        if (ev.source !== window) return;
+        const d = ev.data as Record<string, unknown> | null;
+        if (!d || d[LOCATOR_MSG_RES] !== true || d.id !== id) return;
+        clearTimeout(timer);
+        window.removeEventListener('message', listener);
+        if (d.ok) {
+          resolve({ ok: true, data: d.payload });
+        } else {
+          const e = d.payload as { code?: string; message?: string };
+          resolve({
+            ok: false,
+            error: {
+              code: (e?.code as ToolError['code']) ?? 'INTERNAL_ERROR',
+              message: e?.message ?? '适配器返回未知错误',
+            },
+          });
+        }
+      };
+      window.addEventListener('message', listener);
+      window.postMessage({ [LOCATOR_MSG_REQ]: true, id, op, ...params }, '*');
+    });
+  }
+
+  // ---------------- 高亮覆盖层 ----------------
+
+  const OVERLAY_ID = '__peek_locator_overlay__';
+  let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function overlayRoot(): HTMLDivElement {
+    let root = document.getElementById(OVERLAY_ID) as HTMLDivElement | null;
+    if (!root) {
+      root = document.createElement('div');
+      root.id = OVERLAY_ID;
+      root.style.cssText =
+        'position:fixed;inset:0;z-index:2147483646;pointer-events:none;';
+      document.documentElement.appendChild(root);
+    }
+    return root;
+  }
+
+  function clearHighlights(): void {
+    if (highlightTimer) { clearTimeout(highlightTimer); highlightTimer = null; }
+    document.getElementById(OVERLAY_ID)?.remove();
+  }
+
+  function drawHighlights(
+    items: Array<{ rect: { x: number; y: number; width: number; height: number }; label: string }>,
+    ttlMs: number,
+  ): void {
+    clearHighlights();
+    const root = overlayRoot();
+    for (const item of items) {
+      const { rect, label } = item;
+      const box = document.createElement('div');
+      box.style.cssText =
+        `position:fixed;left:${rect.x - 2}px;top:${rect.y - 2}px;` +
+        `width:${rect.width + 4}px;height:${rect.height + 4}px;` +
+        'border:2px solid #7c5cff;border-radius:3px;background:rgba(124,92,255,.08);';
+      const tag = document.createElement('div');
+      tag.textContent = label;
+      tag.style.cssText =
+        'position:absolute;left:-2px;top:-22px;max-width:420px;overflow:hidden;' +
+        'white-space:nowrap;text-overflow:ellipsis;background:#7c5cff;color:#fff;' +
+        'font:11px/18px ui-monospace,Menlo,monospace;padding:0 6px;border-radius:3px 3px 3px 0;';
+      box.appendChild(tag);
+      root.appendChild(box);
+    }
+    highlightTimer = setTimeout(clearHighlights, ttlMs);
+  }
+
+  // ---------------- 选取模式（页面 -> 源码） ----------------
+
+  let picking = false;
+  let hoverBox: HTMLDivElement | null = null;
+
+  function pickOverlay(): HTMLDivElement {
+    const root = overlayRoot();
+    if (!hoverBox) {
+      hoverBox = document.createElement('div');
+      hoverBox.style.cssText =
+        'position:fixed;border:2px solid #1f9d6b;border-radius:3px;' +
+        'background:rgba(31,157,107,.08);transition:all .05s;';
+      const tip = document.createElement('div');
+      tip.id = '__peek_pick_tip__';
+      tip.style.cssText =
+        'position:absolute;left:-2px;bottom:-22px;background:#1f9d6b;color:#fff;' +
+        'font:11px/18px ui-monospace,Menlo,monospace;padding:0 6px;border-radius:0 3px 3px 3px;' +
+        'white-space:nowrap;';
+      hoverBox.appendChild(tip);
+      root.appendChild(hoverBox);
+    }
+    return hoverBox;
+  }
+
+  function onPickMove(ev: MouseEvent): void {
+    const el = ev.target as Element | null;
+    if (!el || el === hoverBox) return;
+    const b = el.getBoundingClientRect();
+    const box = pickOverlay();
+    box.style.left = `${b.x - 2}px`;
+    box.style.top = `${b.y - 2}px`;
+    box.style.width = `${b.width + 4}px`;
+    box.style.height = `${b.height + 4}px`;
+    const tip = box.querySelector('#__peek_pick_tip__') as HTMLDivElement | null;
+    if (tip) {
+      const text = (el.textContent ?? '').trim().slice(0, 30);
+      tip.textContent = `<${el.tagName.toLowerCase()}> ${text} · 点击定位源码 / Esc 取消`;
+    }
+  }
+
+  async function onPickClick(ev: MouseEvent): Promise<void> {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const el = ev.target as Element | null;
+    if (!el) return;
+    const marker = `p${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
+    el.setAttribute(LOCATOR_TARGET_ATTR, marker);
+    const res = await askAdapter('resolveElement', { marker });
+    el.removeAttribute(LOCATOR_TARGET_ATTR);
+    const elementId = `el_${++counter}`;
+    registry.set(elementId, el);
+    const b = el.getBoundingClientRect();
+    const element: ElementRef = {
+      elementId,
+      tabId: 0,
+      documentToken,
+      selector: '',
+      tagName: el.tagName.toLowerCase(),
+      textPreview: (el.textContent ?? '').trim().slice(0, 80),
+      rect: { x: b.x, y: b.y, width: b.width, height: b.height },
+    };
+    const info: ElementSourceInfo | null = res.ok ? (res.data as ElementSourceInfo) : null;
+    stopPick();
+    if (info?.primary) {
+      drawHighlights(
+        [{ rect: element.rect!, label: `${info.primary.filePath}:${info.primary.line}` }],
+        5000,
+      );
+    }
+    // 结果推送给 background -> 服务端缓存，供 source_get_pick 读取
+    void chrome.runtime.sendMessage({
+      type: 'locator-pick',
+      payload: {
+        pickedAt: Date.now(),
+        url: location.href,
+        element,
+        info,
+        error: res.ok ? null : res.error,
+      },
+    });
+  }
+
+  function onPickKey(ev: KeyboardEvent): void {
+    if (ev.key === 'Escape') stopPick();
+  }
+
+  function startPick(): void {
+    if (picking) return;
+    picking = true;
+    clearHighlights();
+    document.addEventListener('mousemove', onPickMove, true);
+    document.addEventListener('click', onPickClick, true);
+    document.addEventListener('keydown', onPickKey, true);
+  }
+
+  function stopPick(): void {
+    if (!picking) return;
+    picking = false;
+    document.removeEventListener('mousemove', onPickMove, true);
+    document.removeEventListener('click', onPickClick, true);
+    document.removeEventListener('keydown', onPickKey, true);
+    hoverBox = null;
+    clearHighlights();
   }
 }

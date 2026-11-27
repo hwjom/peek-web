@@ -1,8 +1,13 @@
 import { z } from 'zod';
+import { exec } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type {
+  ElementSourceInfo,
   ErrorCode,
   ImageItem,
+  SourceLocation,
   ToolResult,
 } from '@peek/protocol';
 import { maskHeaders } from '@peek/protocol';
@@ -10,6 +15,7 @@ import type { Bridge } from './bridge.js';
 import type { CaptureStore, NetworkFilters } from './store.js';
 import { exportImages, saveArtifact } from './files.js';
 import type { PeekConfig } from './config.js';
+import { saveConfig } from './config.js';
 
 const DEFAULT_HTML_CHARS = 50_000;
 const DEFAULT_BODY_CHARS = 30_000;
@@ -529,6 +535,260 @@ export function registerTools(
       const succeeded = results.filter((r) => r.success && r.filePath).length;
       const failed = results.filter((r) => !r.success).length;
       return toMcp(ok({ directory, succeeded, failed, results, manifestPath }));
+    },
+  );
+
+  // ---------- 双向源码定位 ----------
+
+  /** 把适配器返回的相对路径解析到已注册工作区；未注册时返回 null 并给出警告 */
+  function resolveWorkspace(
+    appId: string | null,
+    filePath: string,
+  ): { absolutePath: string | null; workspaceRoot: string | null; warning: string | null } {
+    if (!appId) {
+      return { absolutePath: null, workspaceRoot: null, warning: '适配器未声明 appId，无法解析工作区' };
+    }
+    const root = config.workspaces[appId];
+    if (!root) {
+      return {
+        absolutePath: null,
+        workspaceRoot: null,
+        warning: `工作区 ${appId} 未注册，先调用 workspace_register { appId: "${appId}", rootDir: 项目根目录 }`,
+      };
+    }
+    const abs = join(root, filePath);
+    if (!existsSync(abs)) {
+      return {
+        absolutePath: abs,
+        workspaceRoot: root,
+        warning: `文件不存在于工作区: ${abs}（代码可能已改动，行号或有漂移）`,
+      };
+    }
+    return { absolutePath: abs, workspaceRoot: root, warning: null };
+  }
+
+  function launchEditor(
+    absolutePath: string, line: number, column: number | null,
+  ): Promise<{ launched: boolean; command: string; error: string | null }> {
+    const command = config.editorCommand
+      .replaceAll('{file}', absolutePath)
+      .replaceAll('{line}', String(line))
+      .replaceAll('{column}', String(column ?? 1));
+    return new Promise((resolve) => {
+      exec(command, { timeout: 10_000 }, (error) => {
+        resolve({
+          launched: !error,
+          command,
+          error: error ? error.message : null,
+        });
+      });
+    });
+  }
+
+  server.registerTool(
+    'workspace_register',
+    {
+      description:
+        '注册 appId -> 项目根目录映射（持久化到 ~/.peek-web/config.json）。源码定位返回的项目相对路径据此解析为绝对路径并打开编辑器。微前端下主/子应用各注册一条。',
+      inputSchema: {
+        appId: z.string().describe('与页面适配器 installPeekReactAdapter({ appId }) 一致'),
+        rootDir: z.string().describe('项目根目录绝对路径'),
+      },
+    },
+    async ({ appId, rootDir }) => {
+      if (!isAbsolute(rootDir)) {
+        return toMcp(fail('INVALID_ARGUMENT', 'rootDir 必须是绝对路径'));
+      }
+      if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) {
+        return toMcp(fail('WORKSPACE_NOT_FOUND', `目录不存在或不是文件夹: ${rootDir}`));
+      }
+      config.workspaces[appId] = rootDir;
+      saveConfig(config);
+      return toMcp(ok({ appId, rootDir, workspaces: config.workspaces }));
+    },
+  );
+
+  server.registerTool(
+    'workspace_list',
+    {
+      description: '列出已注册的工作区（appId -> 根目录）与编辑器打开命令模板',
+      inputSchema: {},
+    },
+    async () => toMcp(ok({ workspaces: config.workspaces, editorCommand: config.editorCommand })),
+  );
+
+  server.registerTool(
+    'source_locate',
+    {
+      description:
+        '页面 -> 源码：定位元素对应的源码位置（需页面接入开发态适配器）。返回证据等级 EXACT/COMPONENT/UNRESOLVED、父组件链与工作区绝对路径；openEditor=true 时在本机编辑器打开对应行。无法定位时如实返回 UNRESOLVED，不猜测。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        elementId: z.string().optional().describe('dom_query 返回的引用'),
+        selector: z.string().optional().describe('CSS 选择器（与 elementId 二选一）'),
+        openEditor: z.boolean().optional().default(false),
+      },
+    },
+    async ({ tabId, elementId, selector, openEditor }) => {
+      if (!elementId && !selector) {
+        return toMcp(fail('INVALID_ARGUMENT', 'elementId 与 selector 至少提供一个'));
+      }
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('locator_from_element', {
+        tabId: t.tabId, elementId, selector,
+      });
+      if (!r.ok) return toMcp(r);
+      const { info } = r.data as { info: ElementSourceInfo };
+      const warnings: string[] = [];
+      if (info.evidence === 'UNRESOLVED' || !info.primary) {
+        return toMcp(ok(
+          {
+            resolved: false,
+            evidence: 'UNRESOLVED',
+            reason: info.reason ?? 'NO_SOURCE_MAPPING',
+            componentChain: info.componentChain,
+          },
+          { warnings: ['该节点没有可用的源码映射（可能来自未注入源码信息的依赖库），不做猜测'] },
+        ));
+      }
+      const ws = resolveWorkspace(info.appId, info.primary.filePath);
+      if (ws.warning) warnings.push(ws.warning);
+      let editor: { launched: boolean; command: string; error: string | null } | null = null;
+      if (openEditor) {
+        if (!ws.absolutePath || !ws.workspaceRoot) {
+          return toMcp(fail('WORKSPACE_NOT_FOUND', ws.warning ?? '工作区未注册，无法打开编辑器'));
+        }
+        editor = await launchEditor(ws.absolutePath, info.primary.line, info.primary.column);
+        if (!editor.launched) {
+          warnings.push(`编辑器打开失败: ${editor.error}（可在 config.json 调整 editorCommand）`);
+        }
+      }
+      return toMcp(ok(
+        {
+          resolved: true,
+          evidence: info.evidence,
+          appId: info.appId,
+          source: info.primary,
+          absolutePath: ws.absolutePath,
+          componentChain: info.componentChain,
+          editor,
+        },
+        { warnings },
+      ));
+    },
+  );
+
+  server.registerTool(
+    'source_find_elements',
+    {
+      description:
+        '源码 -> 页面：按文件与行列反查当前页面真实渲染的节点并高亮（需开发态适配器）。循环渲染一对多时全部返回；文件在映射中但位置未渲染返回 POSITION_NOT_RENDERED，文件无映射返回 FILE_NOT_IN_MAPPING，不高亮无关元素。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        filePath: z.string().describe('项目相对路径，如 src/components/StatusTag.tsx'),
+        line: z.number().optional().describe('1 起始行号；缺省时匹配整个文件'),
+        column: z.number().optional().describe('1 起始列号；与 line 同时提供时精确匹配'),
+        highlight: z.boolean().optional().default(true).describe('在页面上框出命中节点'),
+        highlightMs: z.number().optional().describe('高亮持续时间，默认 8000'),
+        limit: z.number().optional().describe('单次返回上限，默认 20'),
+      },
+    },
+    async ({ tabId, filePath, line, column, highlight, highlightMs, limit = 20 }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('locator_from_source', {
+        tabId: t.tabId, filePath, line, column, highlight, highlightMs, limit,
+      });
+      if (!r.ok) return toMcp(r);
+      const d = r.data as {
+        appId: string | null;
+        matchLevel: 'EXACT' | 'COMPONENT' | 'NONE';
+        scope: string | null;
+        matchCount: number;
+        total: number;
+        reason: string | null;
+        matches: Array<{ element: unknown; source: SourceLocation }>;
+      };
+      if (d.matchLevel === 'NONE') {
+        return toMcp(ok({
+          resolved: false,
+          matchLevel: 'NONE',
+          reason: d.reason,
+          matchCount: 0,
+          matches: [],
+        }, {
+          warnings: [
+            d.reason === 'POSITION_NOT_RENDERED'
+              ? '该文件有渲染节点，但指定行列当前未渲染（条件分支/未挂载/行号漂移），未高亮任何元素'
+              : '该文件不在当前页面源码映射中（可能未被此页面引用或非渲染代码），未高亮任何元素',
+          ],
+        }));
+      }
+      const warnings: string[] = [];
+      if (d.matchLevel === 'COMPONENT') {
+        warnings.push('按组件级源码命中（节点自身无精确 JSX 位置），高亮范围可能大于目标表达式');
+      }
+      if (d.total > d.matchCount) {
+        warnings.push(`共 ${d.total} 个命中节点，本次返回 ${d.matchCount} 个，可用 limit 调整`);
+      }
+      return toMcp(ok(
+        {
+          resolved: true,
+          appId: d.appId,
+          matchLevel: d.matchLevel,
+          scope: d.scope,
+          matchCount: d.matchCount,
+          total: d.total,
+          matches: d.matches,
+        },
+        { warnings },
+      ));
+    },
+  );
+
+  server.registerTool(
+    'source_pick_start',
+    {
+      description:
+        '开启/关闭页面选取模式：用户点击页面元素即完成一次源码定位（结果用 source_get_pick 读取）。也可由用户在扩展弹窗点「选取元素」触发。Esc 取消。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        action: z.enum(['start', 'stop']).optional().default('start'),
+      },
+    },
+    async ({ tabId, action }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('locator_pick', { tabId: t.tabId, action });
+      return toMcp(r);
+    },
+  );
+
+  server.registerTool(
+    'source_get_pick',
+    {
+      description:
+        '读取最近一次页面选取的定位结果（元素引用 + 源码位置 + 父组件链）。尚无选取时返回 pick=null。',
+      inputSchema: { tabId: z.number().optional() },
+    },
+    async ({ tabId }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const pick = store.lastPicks.get(t.tabId) ?? null;
+      if (!pick) {
+        return toMcp(ok({ pick: null }, {
+          warnings: ['该标签页还没有选取结果。先 source_pick_start 或让用户在扩展弹窗点「选取元素」，然后在页面上点击目标。'],
+        }));
+      }
+      const warnings: string[] = [];
+      let absolutePath: string | null = null;
+      if (pick.info?.primary) {
+        const ws = resolveWorkspace(pick.info.appId, pick.info.primary.filePath);
+        absolutePath = ws.absolutePath;
+        if (ws.warning) warnings.push(ws.warning);
+      }
+      return toMcp(ok({ pick: { ...pick, element: { ...pick.element, tabId: t.tabId }, absolutePath } }, { warnings }));
     },
   );
 }

@@ -242,6 +242,16 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       return contentCommand(tabId!, { type: 'image_dom_list' });
     case 'fetch_blob':
       return contentCommand(tabId!, { type: 'fetch_blob', url: p.url });
+    case 'locator_probe':
+      return contentCommand(tabId!, { type: 'locator_probe' });
+    case 'locator_from_element':
+      return contentCommand(tabId!, { type: 'locator_from_element', ...p });
+    case 'locator_from_source':
+      return contentCommand(tabId!, { type: 'locator_from_source', ...p });
+    case 'locator_pick':
+      return contentCommand(tabId!, { type: 'locator_pick', action: p.action ?? 'start' });
+    case 'locator_highlight_clear':
+      return contentCommand(tabId!, { type: 'locator_highlight_clear' });
     default:
       return err('INVALID_ARGUMENT', `未知命令: ${command}`);
   }
@@ -427,8 +437,26 @@ async function getNetworkBodies(
 
 // ---------------- Popup 消息 ----------------
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  const m = msg as { type: string; port?: number };
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  const m = msg as { type: string; port?: number; payload?: unknown };
+  // 内容脚本：用户在页面上完成了一次选取 -> 转发给服务端缓存
+  if (m.type === 'locator-pick') {
+    const tabId = sender.tab?.id;
+    if (tabId !== undefined) {
+      sendEvent('locator-pick', { tabId, ...(m.payload as Record<string, unknown>) });
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (m.type === 'popup-pick') {
+    void (async () => {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      if (tab?.id === undefined) { sendResponse({ ok: false, message: '无活动标签页' }); return; }
+      const r = await contentCommand(tab.id, { type: 'locator_pick', action: 'start' });
+      sendResponse({ ok: r.ok, tabId: tab.id, error: r.error ?? null });
+    })();
+    return true;
+  }
   if (m.type === 'popup-status') {
     void (async () => {
       const { port, enabled } = await getSettings();

@@ -84,6 +84,43 @@ pnpm --filter @peek/mcp-server start:http
 7. `image_list` → `image_export` 到指定目录，核对 manifest.json
 8. 异常路径：未授权操作、未连接调用、导航后旧 elementId、抓包前已发生的请求
 
+## 双向源码定位（开发态）
+
+页面 ⇄ 源码的双向定位，依赖页面接入开发态适配器（当前支持 **React 18 + 开发构建**；React 19 移除了 `fiber._debugSource`，暂不支持）。
+
+### 1. 被测项目接入适配器
+
+```ts
+// 入口文件，仅开发态（生产构建 tree-shaken）
+import { installPeekReactAdapter } from '@peek/dev-adapter-react';
+if (import.meta.env.DEV) {
+  installPeekReactAdapter({ appId: 'my-app', rootDir: __PEEK_APP_ROOT__ });
+}
+```
+
+`rootDir` 为项目根目录绝对路径，建议构建时注入（Vite `define`），用于把源码位置归一为项目相对路径。参考 `examples/react-playground`。
+
+### 2. 注册工作区与使用
+
+```
+workspace_register { appId: "my-app", rootDir: "/path/to/project" }   # 持久化到 ~/.peek-web/config.json
+source_locate { selector: ".amount", openEditor: true }               # 页面 -> 源码（EXACT/COMPONENT/UNRESOLVED + 父组件链）
+source_find_elements { filePath: "src/components/StatusTag.tsx", line: 5 }  # 源码 -> 页面，命中节点全部高亮
+source_pick_start / source_get_pick                                   # 用户页面点选 -> 读取定位结果（也可在扩展弹窗点「选取元素」）
+```
+
+- 编辑器打开命令模板存于 config `editorCommand`，默认 `code -g "{file}:{line}:{column}"`；WebStorm 可改为 `webstorm --line {line} --column {column} "{file}"`
+- 定位读操作无需标签页授权；证据不足时如实返回 UNRESOLVED / POSITION_NOT_RENDERED / FILE_NOT_IN_MAPPING，不高亮无关元素、不猜测文件
+- 定位适配器只读 fiber 调试信息，不开放任意 JS 执行
+
+### 3. 测试项目
+
+```bash
+pnpm --filter playground dev   # http://localhost:5173
+```
+
+覆盖场景：循环多实例（StatusTag×3）、通用组件父链（Amount ← OrderPage）、条件渲染（汇总默认隐藏）、纯逻辑模块（utils/format.ts 无映射）。
+
 ## 已知边界（与 PRD 一致）
 
 - `page_get_html` 是动态 DOM 序列化，非服务器原始源码
@@ -92,6 +129,7 @@ pnpm --filter @peek/mcp-server start:http
 - 服务端直连下载图片不带浏览器登录态，需要鉴权的图片会失败并逐项标注；blob:/data: 走浏览器内读取（≤15MB）
 - `host_permissions` 当前为 `<all_urls>`（MVP 便于测试），后续按站点收敛
 - 任意 JS 执行未开放（P1 再评审）
+- 源码定位仅覆盖接入适配器的开发态页面；qiankun 多工作区与 IDE 光标联动为后续阶段（见 docs/peek-web-双向源码定位.html）
 
 ## 开发
 
