@@ -690,15 +690,16 @@ export function registerTools(
         line: z.number().optional().describe('1 起始行号；缺省时匹配整个文件'),
         column: z.number().optional().describe('1 起始列号；与 line 同时提供时精确匹配'),
         highlight: z.boolean().optional().default(true).describe('在页面上框出命中节点'),
-        highlightMs: z.number().optional().describe('高亮持续时间，默认 8000'),
+        highlightMs: z.number().optional().describe('高亮持续时间，默认 30000；persistent=true 时忽略'),
+        persistent: z.boolean().optional().default(false).describe('true 时常驻高亮，直到调用 highlight_stop；框会跟随滚动/重渲染'),
         limit: z.number().optional().describe('单次返回上限，默认 20'),
       },
     },
-    async ({ tabId, filePath, line, column, highlight, highlightMs, limit = 20 }) => {
+    async ({ tabId, filePath, line, column, highlight, highlightMs, persistent, limit = 20 }) => {
       const t = requireTab(tabId);
       if ('err' in t) return toMcp(t.err);
       const r = await bridge.sendCommand('locator_from_source', {
-        tabId: t.tabId, filePath, line, column, highlight, highlightMs, limit,
+        tabId: t.tabId, filePath, line, column, highlight, highlightMs, persistent, limit,
       });
       if (!r.ok) return toMcp(r);
       const d = r.data as {
@@ -756,15 +757,16 @@ export function registerTools(
         tabId: z.number().optional(),
         selector: z.string().describe('CSS 选择器，如 .order-row:first-child'),
         highlight: z.boolean().optional().default(true).describe('在页面上框出命中节点'),
-        highlightMs: z.number().optional().describe('高亮持续时间，默认 8000'),
+        highlightMs: z.number().optional().describe('高亮持续时间，默认 30000；persistent=true 时忽略'),
+        persistent: z.boolean().optional().default(false).describe('true 时常驻高亮，直到调用 highlight_stop；框会跟随滚动/重渲染'),
         limit: z.number().optional().describe('单次返回上限，默认 20'),
       },
     },
-    async ({ tabId, selector, highlight, highlightMs, limit = 20 }) => {
+    async ({ tabId, selector, highlight, highlightMs, persistent, limit = 20 }) => {
       const t = requireTab(tabId);
       if ('err' in t) return toMcp(t.err);
       const r = await bridge.sendCommand('locator_highlight_selector', {
-        tabId: t.tabId, selector, highlight, highlightMs, limit,
+        tabId: t.tabId, selector, highlight, highlightMs, persistent, limit,
       });
       if (!r.ok) return toMcp(r);
       const d = r.data as { matchCount: number; total: number; matches: unknown[] };
@@ -777,6 +779,21 @@ export function registerTools(
         { matchCount: d.matchCount, total: d.total, matches: d.matches },
         { warnings },
       ));
+    },
+  );
+
+  server.registerTool(
+    'highlight_stop',
+    {
+      description:
+        '停止当前标签页的所有高亮（清除覆盖层）。用于结束 persistent 常驻高亮，或提前取消定时高亮。',
+      inputSchema: { tabId: z.number().optional() },
+    },
+    async ({ tabId }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('locator_highlight_clear', { tabId: t.tabId });
+      return toMcp(r);
     },
   );
 
