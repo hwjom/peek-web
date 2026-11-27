@@ -63,6 +63,12 @@ ext.on('message', (raw) => {
       data: { appId: 'mock-app', matchLevel: 'NONE', scope: null, matchCount: 0, total: 0, reason: 'FILE_NOT_IN_MAPPING', matches: [], documentToken: 'mock' },
     }));
   }
+  if (m.kind === 'command' && m.command === 'locator_highlight_selector') {
+    ext.send(JSON.stringify({
+      kind: 'result', id: m.id, ok: true,
+      data: { matchCount: 1, total: 1, matches: [{ elementId: 'el_9', tabId: 1, documentToken: 'mock', selector: m.params.selector, tagName: 'li', textPreview: '订单 A', rect: { x: 0, y: 0, width: 100, height: 40 }, index: 0 }], documentToken: 'mock' },
+    }));
+  }
 });
 await new Promise((r) => ext.on('open', r));
 ext.send(JSON.stringify({ kind: 'hello', protocolVersion: 1, extVersion: 'test' }));
@@ -101,11 +107,17 @@ await wait(400);
 const pick = JSON.parse(responses.find((r) => r.id === 6)?.result?.content?.[0]?.text ?? '{}');
 console.log('source_get_pick:', JSON.stringify(pick));
 
+send({ jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'highlight_by_selector', arguments: { selector: '.order-row:first-child' } } });
+await wait(400);
+const hl = JSON.parse(responses.find((r) => r.id === 7)?.result?.content?.[0]?.text ?? '{}');
+console.log('highlight_by_selector:', JSON.stringify(hl));
+
 const pass = badClose === 4003 && helloOk && payload.ok && payload.data?.[0]?.title === 'Mock'
   && locate.ok && locate.data?.resolved === true && locate.data?.evidence === 'EXACT'
   && locate.data?.source?.filePath === 'src/Amount.tsx'
   && findNone.ok && findNone.data?.resolved === false && findNone.data?.reason === 'FILE_NOT_IN_MAPPING'
-  && pick.ok && pick.data?.pick?.info?.primary?.line === 3;
+  && pick.ok && pick.data?.pick?.info?.primary?.line === 3
+  && hl.ok && hl.data?.matchCount === 1 && hl.data?.matches?.[0]?.textPreview === '订单 A';
 console.log(pass ? 'BRIDGE TEST PASS' : 'BRIDGE TEST FAIL');
 ext.close();
 child.kill();

@@ -215,7 +215,8 @@ export type ExtensionCommand =
   | 'locator_from_element'
   | 'locator_from_source'
   | 'locator_pick'
-  | 'locator_highlight_clear';
+  | 'locator_highlight_clear'
+  | 'locator_highlight_selector';
 
 export type BridgeMessage =
   | HelloMsg
@@ -241,7 +242,8 @@ export interface ContentRequest {
     | 'locator_from_element'
     | 'locator_from_source'
     | 'locator_pick'
-    | 'locator_highlight_clear';
+    | 'locator_highlight_clear'
+    | 'locator_highlight_selector';
   [key: string]: unknown;
 }
 

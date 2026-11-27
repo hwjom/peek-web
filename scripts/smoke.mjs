@@ -34,4 +34,4 @@ console.log('tools count:', tools?.result?.tools?.length);
 console.log('tool names:', tools?.result?.tools?.map((t) => t.name).join(', '));
 console.log('browser_status:', status?.result?.content?.[0]?.text);
 child.kill();
-process.exit(init && tools?.result?.tools?.length === 21 && status ? 0 : 1);
+process.exit(init && tools?.result?.tools?.length === 22 && status ? 0 : 1);

@@ -388,6 +388,47 @@ function init(): void {
         return { ok: true, data: { cleared: true } };
       }
 
+      // 纯 DOM 按选择器高亮：不依赖适配器/fiber，任何页面可用
+      case 'locator_highlight_selector': {
+        const selector = r.selector as string | undefined;
+        if (!selector) return err('INVALID_ARGUMENT', '缺少 selector');
+        let nodes: Element[];
+        try {
+          nodes = Array.from(document.querySelectorAll(selector));
+        } catch {
+          return err('SELECTOR_INVALID', `非法选择器: ${selector}`);
+        }
+        const limit = (r.limit as number) ?? 20;
+        const matches = nodes.slice(0, limit).map((el, i) => {
+          const elementId = `el_${++counter}`;
+          registry.set(elementId, el);
+          const b = el.getBoundingClientRect();
+          return {
+            elementId,
+            tabId: 0,
+            documentToken,
+            selector,
+            tagName: el.tagName.toLowerCase(),
+            textPreview: (el.textContent ?? '').trim().slice(0, 80),
+            rect: { x: b.x, y: b.y, width: b.width, height: b.height },
+            index: i,
+          };
+        });
+        if (r.highlight !== false && matches.length > 0) {
+          drawHighlights(
+            matches.map((m) => ({
+              rect: m.rect,
+              label: `${selector} · ${m.index + 1}/${matches.length}`,
+            })),
+            (r.highlightMs as number) ?? 8000,
+          );
+        }
+        return {
+          ok: true,
+          data: { matchCount: matches.length, total: nodes.length, matches, documentToken },
+        };
+      }
+
       default:
         return err('INVALID_ARGUMENT', `未知内容脚本请求: ${r.type}`);
     }

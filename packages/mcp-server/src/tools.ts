@@ -748,6 +748,39 @@ export function registerTools(
   );
 
   server.registerTool(
+    'highlight_by_selector',
+    {
+      description:
+        '按 CSS 选择器高亮页面节点（纯 DOM 操作，无需开发态适配器，任何页面/生产页/非 React 页均可用）。用于精确圈出某个或某类具体元素，与 source_find_elements 互补：后者按源码位置命中该位置渲染出的全部实例，本工具按选择器 targeting 具体节点（如列表中的某一行）。返回命中节点引用与位置。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        selector: z.string().describe('CSS 选择器，如 .order-row:first-child'),
+        highlight: z.boolean().optional().default(true).describe('在页面上框出命中节点'),
+        highlightMs: z.number().optional().describe('高亮持续时间，默认 8000'),
+        limit: z.number().optional().describe('单次返回上限，默认 20'),
+      },
+    },
+    async ({ tabId, selector, highlight, highlightMs, limit = 20 }) => {
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const r = await bridge.sendCommand('locator_highlight_selector', {
+        tabId: t.tabId, selector, highlight, highlightMs, limit,
+      });
+      if (!r.ok) return toMcp(r);
+      const d = r.data as { matchCount: number; total: number; matches: unknown[] };
+      const warnings: string[] = [];
+      if (d.matchCount === 0) warnings.push(`选择器无匹配: ${selector}`);
+      if (d.total > d.matchCount) {
+        warnings.push(`共 ${d.total} 个匹配，本次返回 ${d.matchCount} 个，可用 limit 调整`);
+      }
+      return toMcp(ok(
+        { matchCount: d.matchCount, total: d.total, matches: d.matches },
+        { warnings },
+      ));
+    },
+  );
+
+  server.registerTool(
     'source_pick_start',
     {
       description:

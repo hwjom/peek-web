@@ -252,6 +252,8 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       return contentCommand(tabId!, { type: 'locator_pick', action: p.action ?? 'start' });
     case 'locator_highlight_clear':
       return contentCommand(tabId!, { type: 'locator_highlight_clear' });
+    case 'locator_highlight_selector':
+      return contentCommand(tabId!, { type: 'locator_highlight_selector', ...p });
     default:
       return err('INVALID_ARGUMENT', `未知命令: ${command}`);
   }
