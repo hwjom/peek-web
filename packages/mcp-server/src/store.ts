@@ -1,4 +1,4 @@
-import type { ElementRef, ElementSourceInfo, ImageItem, NetworkRequestSummary, ToolError } from '@peek/protocol';
+import type { ElementRef, ElementSourceInfo, ImageItem, NetworkRequestSummary, ToolError, UserMessage, UserMessagePayload } from '@peek/protocol';
 
 export interface Capture {
   captureId: string;
@@ -118,5 +118,79 @@ export class CaptureStore {
       out.push(r);
     }
     return out;
+  }
+}
+
+// ---------------- 用户消息队列（人 -> AI 反向通道） ----------------
+
+const MAX_USER_MESSAGES = 200;
+
+interface MessageWaiter {
+  resolve: (messages: UserMessage[]) => void;
+  timer: NodeJS.Timeout;
+}
+
+/**
+ * 用户从页面发来的消息队列：
+ * - 有 AI 正在长轮询等待时，消息到达即刻交付（不入队）；
+ * - 无人等待时入队缓冲，下次 wait 一次性取走；
+ * - 队列超限淘汰最旧消息，避免无人消费时无界增长。
+ */
+export class UserMessageStore {
+  private queue: UserMessage[] = [];
+  private seq = 0;
+  private waiters: MessageWaiter[] = [];
+
+  push(payload: UserMessagePayload): UserMessage {
+    const msg: UserMessage = {
+      ...payload,
+      messageId: `um_${++this.seq}`,
+      seq: this.seq,
+    };
+    const waiter = this.waiters.shift();
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      waiter.resolve([msg]);
+      return msg;
+    }
+    this.queue.push(msg);
+    if (this.queue.length > MAX_USER_MESSAGES) this.queue.shift();
+    return msg;
+  }
+
+  /** 长轮询：有消息立即返回全部积压；否则等待至超时返回空数组 */
+  wait(timeoutMs: number): Promise<UserMessage[]> {
+    if (this.queue.length > 0) {
+      const messages = this.queue;
+      this.queue = [];
+      return Promise.resolve(messages);
+    }
+    return new Promise((resolve) => {
+      const waiter: MessageWaiter = {
+        resolve,
+        timer: setTimeout(() => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx >= 0) this.waiters.splice(idx, 1);
+          resolve([]);
+        }, timeoutMs),
+      };
+      this.waiters.push(waiter);
+    });
+  }
+
+  get pendingCount(): number {
+    return this.queue.length;
+  }
+
+  /** 只读查看最近积压消息（不消费、不移除） */
+  peek(limit = 20): { pendingCount: number; recent: UserMessage[] } {
+    return {
+      pendingCount: this.queue.length,
+      recent: this.queue.slice(-limit),
+    };
+  }
+
+  get waitingCount(): number {
+    return this.waiters.length;
   }
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import type { NetworkRequestSummary } from '@peek/protocol';
+import type { NetworkRequestSummary, UserMessagePayload } from '@peek/protocol';
 import { loadOrCreateConfig, CONFIG_FILE_PATH } from './config.js';
 import { Bridge } from './bridge.js';
-import { CaptureStore } from './store.js';
+import { CaptureStore, UserMessageStore } from './store.js';
 import type { PickResult } from './store.js';
 import { registerTools } from './tools.js';
 import { startHttpServer, DEFAULT_HTTP_PORT } from './http.js';
@@ -12,6 +12,7 @@ import { startHttpServer, DEFAULT_HTTP_PORT } from './http.js';
 async function main(): Promise<void> {
   const config = loadOrCreateConfig();
   const store = new CaptureStore();
+  const messages = new UserMessageStore();
   const bridge = new Bridge(config);
 
   bridge.onEvent((event, payload) => {
@@ -28,6 +29,11 @@ async function main(): Promise<void> {
     if (event === 'locator-pick') {
       const p = payload as PickResult;
       if (p.tabId !== undefined) store.lastPicks.set(p.tabId, p);
+      return;
+    }
+    if (event === 'user-message') {
+      const p = payload as UserMessagePayload;
+      if (p.tabId !== undefined && typeof p.text === 'string') messages.push(p);
     }
   });
 
@@ -36,13 +42,13 @@ async function main(): Promise<void> {
   if (process.argv.includes('--http')) {
     // HTTP 模式：供只支持 URL 的 MCP 客户端（如豆包）连接；需常驻运行
     const httpPort = Number(process.env.PEEK_HTTP_PORT) || DEFAULT_HTTP_PORT;
-    await startHttpServer(bridge, store, config, httpPort);
+    await startHttpServer(bridge, store, config, httpPort, messages);
     console.error(`[peek] MCP server ready (HTTP). 配置见 ${CONFIG_FILE_PATH}`);
     return;
   }
 
   const server = new McpServer({ name: 'peek-web', version: '0.1.0' });
-  registerTools(server, bridge, store, config);
+  registerTools(server, bridge, store, config, messages);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);

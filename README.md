@@ -73,6 +73,23 @@ pnpm --filter @peek/mcp-server start:http
 - 修改类（`dom_action`、`page_reload`、`network_start`）需先在扩展弹窗中打开目标标签页并点「授权当前标签页」
 - 抓包会显示 Chrome 调试提示条，属预期行为；`network_stop` 或点提示条「取消」即断开
 
+## 用户 → AI 反向对话（元素对话）
+
+MCP 工具调用是 AI → 应用单向的；本能力补上人 → AI 的反向通道，链路：
+
+```
+用户点选页面元素 + 输入问题 ──扩展面板──ws event──> 服务端消息队列 ──wait_for_user_message（长轮询）──> AI
+AI ──reply_to_user──> 页面对话面板展示回复（面板关闭则回落到 AI 客户端会话）
+```
+
+使用方式：
+
+1. AI 侧：调用 `wait_for_user_message`（默认等 60s，超时返回 `timedOut=true`，继续调用即可持续等待）
+2. 用户侧：扩展弹窗点「元素对话」→ 在页面上点击目标元素 → 右下角浮动面板输入问题并发送（Enter 发送，可「重选元素」换目标，无需标签页授权）
+3. AI 收到消息（含页面 URL/标题、元素 selector / outerHTML 截断 / 位置），可用现有工具进一步读取或操作页面，并用 `reply_to_user` 把回复推回面板
+
+说明：消息队列上限 200 条（超限淘汰最旧）；有 AI 正在等待时消息即刻交付，无人等待时缓冲至下次 wait 一次取走。
+
 ## 1 对 1 测试清单（建议顺序）
 
 1. `browser_status` → 扩展已连接

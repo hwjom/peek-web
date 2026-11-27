@@ -5,6 +5,7 @@ import type {
   ImageItem,
   SourceLocation,
   ToolError,
+  UserElementContext,
 } from '@peek/protocol';
 import {
   LOCATOR_MSG_REQ,
@@ -431,6 +432,29 @@ function init(): void {
         };
       }
 
+      // ---------------- 用户元素对话（人 -> AI） ----------------
+
+      case 'chat_pick': {
+        const action = (r.action as string) ?? 'start';
+        if (action === 'stop') {
+          stopChatPick();
+          return { ok: true, data: { chatPicking: false } };
+        }
+        startChatPick();
+        return {
+          ok: true,
+          data: {
+            chatPicking: true,
+            hint: '点击页面元素打开对话面板，输入问题发送给 AI；按 Esc 取消。',
+          },
+        };
+      }
+
+      case 'chat_reply': {
+        const delivered = appendChatBubble('ai', (r.text as string) ?? '');
+        return { ok: true, data: { delivered } };
+      }
+
       default:
         return err('INVALID_ARGUMENT', `未知内容脚本请求: ${r.type}`);
     }
@@ -672,5 +696,279 @@ function init(): void {
     document.removeEventListener('keydown', onPickKey, true);
     hoverBox = null;
     clearHighlights();
+  }
+
+  // ---------------- 用户元素对话（人 -> AI 反向通道） ----------------
+
+  const CHAT_PANEL_ID = '__peek_chat_panel__';
+  const CHAT_HOVER_ID = '__peek_chat_hover__';
+  const OUTER_HTML_LIMIT = 4000;
+
+  let chatPicking = false;
+  let chatHoverBox: HTMLDivElement | null = null;
+  let chatContext: UserElementContext | null = null;
+
+  /** 生成尽量稳定且唯一的 CSS 选择器：优先唯一 id，否则 nth-of-type 路径（最多 6 层） */
+  function cssPath(el: Element): string {
+    if (el.id) {
+      const sel = `#${CSS.escape(el.id)}`;
+      try {
+        if (document.querySelectorAll(sel).length === 1) return sel;
+      } catch { /* 非法 id 走路径 */ }
+    }
+    const parts: string[] = [];
+    let cur: Element | null = el;
+    while (cur && cur !== document.documentElement && parts.length < 6) {
+      if (cur.id) {
+        parts.unshift(`#${CSS.escape(cur.id)}`);
+        break;
+      }
+      let part = cur.tagName.toLowerCase();
+      const parent: Element | null = cur.parentElement;
+      if (parent) {
+        const current: Element = cur;
+        const siblings = Array.from(parent.children).filter((c) => c.tagName === current.tagName);
+        if (siblings.length > 1) part += `:nth-of-type(${siblings.indexOf(current) + 1})`;
+      }
+      parts.unshift(part);
+      cur = parent;
+    }
+    return parts.join(' > ');
+  }
+
+  function buildElementContext(el: Element): UserElementContext {
+    const outer = el.outerHTML ?? '';
+    const b = el.getBoundingClientRect();
+    return {
+      selector: cssPath(el),
+      tagName: el.tagName.toLowerCase(),
+      textPreview: (el.textContent ?? '').trim().slice(0, 120),
+      outerHTML: outer.slice(0, OUTER_HTML_LIMIT),
+      outerHTMLTruncated: outer.length > OUTER_HTML_LIMIT,
+      rect: { x: b.x, y: b.y, width: b.width, height: b.height },
+    };
+  }
+
+  function isChatUi(el: Element | null): boolean {
+    if (!el) return false;
+    const panel = document.getElementById(CHAT_PANEL_ID);
+    return Boolean(panel && (panel === el || panel.contains(el)));
+  }
+
+  function chatOverlayBox(): HTMLDivElement {
+    const root = overlayRoot();
+    if (!chatHoverBox) {
+      chatHoverBox = document.createElement('div');
+      chatHoverBox.id = CHAT_HOVER_ID;
+      chatHoverBox.style.cssText =
+        'position:fixed;border:2px solid #1f6feb;border-radius:3px;' +
+        'background:rgba(31,111,235,.08);transition:all .05s;';
+      const tip = document.createElement('div');
+      tip.style.cssText =
+        'position:absolute;left:-2px;bottom:-22px;background:#1f6feb;color:#fff;' +
+        'font:11px/18px ui-monospace,Menlo,monospace;padding:0 6px;border-radius:0 3px 3px 3px;' +
+        'white-space:nowrap;';
+      chatHoverBox.appendChild(tip);
+      root.appendChild(chatHoverBox);
+    }
+    return chatHoverBox;
+  }
+
+  function onChatMove(ev: MouseEvent): void {
+    const el = ev.target as Element | null;
+    if (!el || isChatUi(el)) return;
+    const b = el.getBoundingClientRect();
+    const box = chatOverlayBox();
+    box.style.left = `${b.x - 2}px`;
+    box.style.top = `${b.y - 2}px`;
+    box.style.width = `${b.width + 4}px`;
+    box.style.height = `${b.height + 4}px`;
+    const tip = box.firstElementChild as HTMLDivElement | null;
+    if (tip) {
+      const text = (el.textContent ?? '').trim().slice(0, 30);
+      tip.textContent = `<${el.tagName.toLowerCase()}> ${text} · 点击开始对话 / Esc 取消`;
+    }
+  }
+
+  function onChatClick(ev: MouseEvent): void {
+    const el = ev.target as Element | null;
+    if (isChatUi(el)) return; // 面板自身的点击不拦截
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (!el) return;
+    const context = buildElementContext(el);
+    const rect = context.rect;
+    stopChatPick();
+    openChatPanel(context);
+    drawHighlights([{ rect, label: `对话目标 <${context.tagName}>` }], 4000);
+  }
+
+  function onChatKey(ev: KeyboardEvent): void {
+    if (ev.key === 'Escape') stopChatPick();
+  }
+
+  function startChatPick(): void {
+    if (chatPicking) return;
+    chatPicking = true;
+    document.addEventListener('mousemove', onChatMove, true);
+    document.addEventListener('click', onChatClick, true);
+    document.addEventListener('keydown', onChatKey, true);
+  }
+
+  function stopChatPick(): void {
+    if (!chatPicking) return;
+    chatPicking = false;
+    document.removeEventListener('mousemove', onChatMove, true);
+    document.removeEventListener('click', onChatClick, true);
+    document.removeEventListener('keydown', onChatKey, true);
+    chatHoverBox = null;
+    clearHighlights();
+  }
+
+  // ---------------- 浮动对话面板 ----------------
+
+  function chatPanelRoot(): HTMLDivElement | null {
+    return document.getElementById(CHAT_PANEL_ID) as HTMLDivElement | null;
+  }
+
+  function closeChatPanel(): void {
+    document.getElementById(CHAT_PANEL_ID)?.remove();
+    chatContext = null;
+  }
+
+  function appendChatBubble(role: 'user' | 'ai' | 'system', text: string): boolean {
+    const panel = chatPanelRoot();
+    if (!panel) return false;
+    const list = panel.querySelector('#__peek_chat_list__') as HTMLDivElement | null;
+    if (!list) return false;
+    const bubble = document.createElement('div');
+    const styles: Record<typeof role, string> = {
+      user: 'margin:6px 0 6px 32px;background:#1f6feb;color:#fff;',
+      ai: 'margin:6px 32px 6px 0;background:#f0f3f6;color:#222;',
+      system: 'margin:6px 0;background:transparent;color:#888;font-size:11px;text-align:center;',
+    };
+    bubble.style.cssText =
+      styles[role] +
+      'padding:6px 10px;border-radius:8px;font:12px/1.6 -apple-system,"PingFang SC",sans-serif;' +
+      'white-space:pre-wrap;word-break:break-word;';
+    bubble.textContent = text;
+    list.appendChild(bubble);
+    list.scrollTop = list.scrollHeight;
+    return true;
+  }
+
+  function refreshChatTarget(panel: HTMLDivElement): void {
+    const target = panel.querySelector('#__peek_chat_target__') as HTMLDivElement | null;
+    if (target && chatContext) {
+      target.textContent = `<${chatContext.tagName}> ${chatContext.selector}`;
+      target.title = chatContext.textPreview;
+    }
+  }
+
+  async function sendChatMessage(text: string): Promise<void> {
+    if (!chatContext) {
+      appendChatBubble('system', '请先点击「重选元素」选择对话目标');
+      return;
+    }
+    appendChatBubble('user', text);
+    try {
+      const r = (await chrome.runtime.sendMessage({
+        type: 'chat-user-message',
+        payload: {
+          url: location.href,
+          title: document.title,
+          text,
+          element: chatContext,
+          createdAt: Date.now(),
+        },
+      })) as { ok: boolean; message?: string } | undefined;
+      if (!r?.ok) {
+        appendChatBubble('system', `发送失败：${r?.message ?? '本地 MCP 服务未连接'}`);
+      }
+    } catch (e) {
+      appendChatBubble('system', `发送失败：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  function openChatPanel(context: UserElementContext): void {
+    const isNew = !chatPanelRoot();
+    chatContext = context;
+    let panel = chatPanelRoot();
+    if (!panel) {
+      panel = document.createElement('div');
+      panel.id = CHAT_PANEL_ID;
+      panel.style.cssText =
+        'position:fixed;right:16px;bottom:16px;width:340px;max-height:60vh;z-index:2147483647;' +
+        'display:flex;flex-direction:column;background:#fff;color:#222;border:1px solid #d0d7de;' +
+        'border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.18);overflow:hidden;' +
+        'font:12px/1.6 -apple-system,"PingFang SC",sans-serif;pointer-events:auto;';
+
+      const header = document.createElement('div');
+      header.style.cssText =
+        'display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #eaeef2;background:#f6f8fa;';
+      const title = document.createElement('span');
+      title.textContent = '元素对话 → AI';
+      title.style.cssText = 'font-weight:600;font-size:12px;flex:none;';
+      const target = document.createElement('div');
+      target.id = '__peek_chat_target__';
+      target.style.cssText =
+        'flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;' +
+        'color:#57606a;font:11px/1.6 ui-monospace,Menlo,monospace;';
+      const repick = document.createElement('button');
+      repick.textContent = '重选元素';
+      repick.style.cssText =
+        'flex:none;padding:2px 8px;border:1px solid #d0d7de;border-radius:5px;background:#fff;' +
+        'cursor:pointer;font-size:11px;color:#222;';
+      repick.addEventListener('click', () => startChatPick());
+      const close = document.createElement('button');
+      close.textContent = '×';
+      close.style.cssText =
+        'flex:none;width:22px;height:22px;border:none;background:transparent;cursor:pointer;' +
+        'font-size:16px;line-height:1;color:#57606a;';
+      close.addEventListener('click', () => closeChatPanel());
+      header.append(title, target, repick, close);
+
+      const list = document.createElement('div');
+      list.id = '__peek_chat_list__';
+      list.style.cssText = 'flex:1;min-height:80px;overflow-y:auto;padding:6px 10px;';
+
+      const inputRow = document.createElement('div');
+      inputRow.style.cssText = 'display:flex;gap:6px;padding:8px 10px;border-top:1px solid #eaeef2;';
+      const textarea = document.createElement('textarea');
+      textarea.rows = 2;
+      textarea.placeholder = '问问 AI 这个元素…（Enter 发送，Shift+Enter 换行）';
+      textarea.style.cssText =
+        'flex:1;resize:none;padding:6px 8px;border:1px solid #d0d7de;border-radius:6px;' +
+        'font:12px/1.5 -apple-system,"PingFang SC",sans-serif;color:#222;background:#fff;box-sizing:border-box;';
+      const send = document.createElement('button');
+      send.textContent = '发送';
+      send.style.cssText =
+        'flex:none;align-self:flex-end;padding:6px 14px;border:none;border-radius:6px;' +
+        'background:#1f6feb;color:#fff;cursor:pointer;font-size:12px;';
+      const doSend = (): void => {
+        const text = textarea.value.trim();
+        if (!text) return;
+        textarea.value = '';
+        void sendChatMessage(text);
+      };
+      send.addEventListener('click', doSend);
+      textarea.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
+          ev.preventDefault();
+          doSend();
+        }
+        ev.stopPropagation(); // 避免触发页面快捷键
+      });
+      inputRow.append(textarea, send);
+
+      panel.append(header, list, inputRow);
+      document.documentElement.appendChild(panel);
+      appendChatBubble('system', '消息将发送给正在等待的 AI 会话（wait_for_user_message）');
+    } else if (!isNew) {
+      appendChatBubble('system', `已切换目标元素: <${context.tagName}>`);
+    }
+    refreshChatTarget(panel);
+    const textarea = panel.querySelector('textarea');
+    textarea?.focus();
   }
 }

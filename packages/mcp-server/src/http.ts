@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import type { Bridge } from './bridge.js';
-import type { CaptureStore } from './store.js';
+import type { CaptureStore, UserMessageStore } from './store.js';
 import type { PeekConfig } from './config.js';
 import { registerTools } from './tools.js';
 
@@ -39,6 +39,7 @@ export function startHttpServer(
   store: CaptureStore,
   config: PeekConfig,
   port: number,
+  messages: UserMessageStore,
 ): Promise<void> {
   const httpServer = createServer(async (req, res) => {
     setCors(res);
@@ -65,7 +66,7 @@ export function startHttpServer(
     try {
       const body = await readBody(req);
       const server = new McpServer({ name: 'peek-web', version: '0.1.0' });
-      registerTools(server, bridge, store, config);
+      registerTools(server, bridge, store, config, messages);
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableJsonResponse: true,
