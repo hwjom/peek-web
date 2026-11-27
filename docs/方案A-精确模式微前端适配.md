@@ -1,0 +1,101 @@
+# 方案 A：精确模式接入微前端（多适配器注册表 + 归属路由）
+
+> 状态：方案已确认，未实施。
+> 改动范围：仅插件项目 `packages/dev-adapter-react`；业务代码接入契约不变。
+> 关联调研：`docs/qiankun-定位方案.md`（含实测复现证据）。
+
+## 1. 背景与问题
+
+qiankun 把主/子应用挂在同一个 document。业务代码在子应用项目，页面跑在主应用窗口。
+点击子应用渲染的元素，应打开子应用项目的源码，而不是主应用。
+
+定位原料天然跨应用精确：子应用 React 副本渲染的 DOM 节点带子应用副本的 fiber，
+开发态 `_debugSource.fileName` 是子应用项目的磁盘绝对路径。
+错的是现有适配器的三个「单应用假设」（均已实测复现）：
+
+| # | 问题 | 机制 | 后果 |
+|---|------|------|------|
+| 1 | window 级安装标志 | `window.__peekReactAdapterInstalled` 先到先得 | 主应用先装，子应用 install 空操作，全页面只有一个适配器 |
+| 2 | 应答不做归属路由 | 主应用适配器 `findRoots` 扫全 document，代答子应用元素 | appId 报成主应用，服务端拿主应用工作区拼子应用文件路径 → 开错项目/文件不存在 |
+| 3 | 沙箱消息校验 | qiankun ProxySandbox 下子应用 `window` 是 Proxy，`ev.source !== window` 恒成立 | 子应用适配器丢弃所有请求（webpack 子应用必踩；vite useDevMode 跑真实 window 会掩盖） |
+
+复现证据（子应用订单行，唯一应答）：
+
+```json
+{ "appId": "qk-main", "evidence": "EXACT",
+  "primary": { "filePath": "src/OrderPage.tsx", "line": 59 } }
+```
+
+文件是子应用的，appId 是主应用的。
+
+## 2. 目标
+
+- 主/子应用各自安装适配器（现有契约：入口一行 install + vite 插件），互不冲突。
+- 元素定位按源码路径归属路由到正确应用，appId 正确，编辑器打开正确项目。
+- 兼容 qiankun ProxySandbox（webpack 子应用）与 vite useDevMode（真实 window）两种形态。
+- 服务端、扩展、编辑器链路零改动（appId → 工作区注册机制已支持多应用）。
+
+## 3. 设计
+
+### 3.1 多适配器注册表
+
+- 安装标志改为真实 window 上的注册表：`Map<appId, adapter>`。
+  锚点用 `document.defaultView`（沙箱内 document 未被替换 defaultView，内外都指向真实 window），
+  避免注册表被写进子应用沙箱的私有状态池。
+- 消息监听器全局只装一次（同样锚定真实 window），收到请求分发给所有已注册适配器。
+- 同一 appId 重复 install 视为幂等（HMR 场景更新条目而非叠加）。
+
+### 3.2 归属路由（页面 → 源码）
+
+- 归属判定：`_debugSource.fileName` 前缀落在哪个适配器的 rootDir 内，元素就归谁。
+- `resolveElement`：各适配器尝试解析，分发器收集结果，取「有归属」的应答返回（带正确 appId）。
+  - 多个适配器都有归属（理论上不该发生，rootDir 嵌套时可能）：取最长前缀。
+  - 无归属：如实返回 UNRESOLVED + 原因，不猜测。
+- 无 rootDir 的适配器（旧接入允许省略）：降级为兜底应答，优先级最低，带警告。
+
+### 3.3 反查路由（源码 → 页面）
+
+- `resolveSource` 按 filePath 与各适配器 rootDir/索引归属匹配，只有归属适配器建索引并应答。
+- 各适配器 `findRoots`/`buildIndex` 只收录归属自己应用的 fiber（按 fileName 前缀过滤），
+  不再把别家应用的节点算进自己的诊断与命中。
+
+### 3.4 沙箱兼容
+
+- 消息来源校验从 `ev.source !== window` 改为 `ev.source === document.defaultView`。
+- 应答 postMessage 同样经 `document.defaultView` 发出，保证回到真实 window 事件循环。
+
+### 3.5 probe 多应用
+
+- probe 应答扩展为应用列表：`{ apps: [{ appId, framework, diagnostics }...] }`。
+- 协议加可选字段，旧字段保留兼容；内容脚本/服务端按存在性读取。
+
+## 4. 改动清单（全部在插件项目）
+
+| 位置 | 改动 |
+|------|------|
+| `packages/dev-adapter-react/src/index.ts` | 注册表、单监听器分发、归属路由、索引过滤、沙箱校验 |
+| `packages/protocol/src/index.ts` | probe 多应用可选字段（向后兼容） |
+| 扩展 / MCP 服务端 | 无（读取 probe 新字段处按需适配） |
+| 业务代码 | 无新增契约；主/子应用各保留现有 install 一行 + vite 插件 |
+
+## 5. 验收口径
+
+1. 点子应用订单行 → appId=qk-sub，打开 qiankun-sub/src/OrderPage.tsx 对应行。
+2. 点主应用导航按钮 → appId=qk-main，打开 qiankun-main/src/Shell.tsx。
+3. 子应用卸载后原业务区无节点 → 如实 UNRESOLVED，不误报主应用。
+4. 源码→页面反查：子应用文件只命中子应用渲染的节点。
+5. 单应用 playground 回归：行为与现状一致。
+6. （条件允许）webpack 子应用或模拟 ProxySandbox 环境验证消息校验修复。
+
+## 6. 风险与边界
+
+- rootDir 未配或配错：归属判定失效，降级兜底 + 警告；文档强调微前端下 rootDir 必填。
+- React 18 开发构建限定不变（React 19 移除 `_debugSource`）。
+- 本方案不解决「业务代码零侵入」诉求；零侵入见方案 D。两者共存：
+  已安装适配器的页面优先走精确模式，未安装的走注入式兜底。
+
+## 7. 测试工程
+
+`examples/qiankun-main`（7100，基座）/ `examples/qiankun-sub`（7101，订单业务），
+分支 `feature_qiankun_locator`。启动：两目录各 `pnpm dev`，访问 7100 点「加载订单子应用」。
+工作区注册：`workspace_register` 分别注册 qk-main / qk-sub。
