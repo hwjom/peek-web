@@ -4,7 +4,7 @@ import { cpSync, mkdirSync } from 'node:fs';
 const watch = process.argv.includes('--watch');
 
 const options = {
-  entryPoints: ['src/background.ts', 'src/content.ts', 'src/popup.ts'],
+  entryPoints: ['src/background.ts', 'src/content.ts', 'src/popup.ts', 'src/locator-main.ts'],
   outdir: 'dist',
   bundle: true,
   format: 'iife',

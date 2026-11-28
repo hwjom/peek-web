@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
+    "@peek/dev-adapter-react": "workspace:*",
     "@peek/protocol": "workspace:*"
   },
   "devDependencies": {

@@ -179,3 +179,12 @@ NONE/FILE_NOT_IN_MAPPING、占位元素归 qk-main；单应用 playground 行为
 | Webpack 多应用 | 7210 | qkw-main / qkw-sub1 / qkw-sub2 各自路由 |
 | Vite 多应用 | 7100 | qk-main / qk-sub（OrderPage.tsx）各自路由 |
 | Vite 单应用独立 | 7101 | qk-sub EXACT OrderPage.tsx:59 |
+### 8.4 与方案 D（注入式）共存结论（实测）
+
+方案 D 落地后，安装式精确模式语义零回归：
+
+- 适配器注册表条目带 `injected` 标志，分发器在存在安装式条目时整体过滤注入式（安装式优先、注入让位）。
+- 7220 干净 trio 回归：向已安装页面注入方案 D bundle 后，probe 仅返回 qc-ours（mode installed）；
+  基座/外来子应用仍 OWNERSHIP_UNMATCHED，我方仍 EXACT 相对路径。
+- 注入式 probe 带 `mode: 'injected'` / `absolutePaths: true`，服务端据此走绝对路径归属 + 行号校正分支，
+  不触碰安装式的相对路径 EXACT 链路。详见 `方案D-零侵入注入式定位.md` §9。

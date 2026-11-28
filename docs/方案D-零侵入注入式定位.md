@@ -1,7 +1,8 @@
 # 方案 D：零侵入注入式定位（业务代码 0 改动）
 
-> 状态：方案讨论稿，待行号漂移实验数据后定稿实施。
-> 改动范围：仅插件项目（扩展 + MCP 服务端 + 协议）；业务代码零改动。
+> 状态：**已实现**（见 §9 实施记录）。适配器层与服务端单元验证通过；
+> Chrome 端到端（用户真实浏览器点选→开编辑器）待用户通知后验收。
+> 改动范围：仅插件项目（扩展 + MCP 服务端 + 协议 + 适配器包）；业务代码零改动。
 > 与方案 A 关系：共存。已安装适配器的页面优先精确模式，未安装的走注入式兜底。
 
 ## 1. 目标与术语
@@ -93,3 +94,58 @@
 2. 抽共用核心 + 扩展注入 + 服务端归属/行号兜底。
 3. 测试工程剥接入，按 §6 验收。
 4. 与方案 A 共存联调（精确模式优先）。
+
+## 9. 实施记录（本轮落地）
+
+### 9.1 代码结构
+
+- `@peek/dev-adapter-react` 重构：核心逻辑抽到 `core.ts`（注册表/分发器/fiber 解析），
+  `index.ts`（安装式薄壳，API 不变）与新增 `inject.ts`（注入式入口）共用；
+  注册表条目带 `injected` 标志，分发器在存在安装式条目时整体过滤注入式（让位）；
+  注入式 probe 带 `mode: 'injected'` 与 `absolutePaths: true`，appId 为协议常量 `__injected__`。
+  包 exports 增加 `./inject`，ADAPTER_VERSION 升 0.3.0。
+- 扩展：新增 `locator-main.ts` 入口（esbuild 打包为 `dist/locator-main.js`，自包含 IIFE）；
+  content 首探无应答（ADAPTER_NOT_FOUND）时向 background 发 `ensure-locator`，
+  background 用 `chrome.scripting.executeScript({ world: 'MAIN', files: ['dist/locator-main.js'] })`
+  注入当前 frame 后重试（首探 800ms → 注入 → 2000ms 重试）。注入幂等。
+- 服务端：`resolveWorkspacePath` 增加绝对路径分支——node_modules 拒绝、最长前缀匹配已登记 workspace、
+  未命中时沿目录向上找 package.json 自动发现项目根并登记进 config（带可纠正警告）；
+  新增 `lineguard.ts` 行号兜底校正，`source_locate` / `source_open_editor` 对注入式结果接入，
+  返回 `appId` 归属与 `lineCorrection` 信息。
+
+### 9.2 行号漂移实测（全新零 peek 工程 examples/zero-*，grep 零 @peek）
+
+| 工程 | 管线 | 漂移形态 | 校正结果 |
+| --- | --- | --- | --- |
+| zero-vite-single (7300) | Vite + plugin-react 裸跑 | 统一 +19（react-refresh 前导码），列号微调 | 4 组基准全对 |
+| zero-webpack-single (7310) | ts-loader(transpileOnly) → babel-loader，tsconfig 无 sourceMap | 不均匀 -32~-42（tsc 剥多行类型压行） | 4 组基准全对 |
+| zero-qk-main/sub-a/sub-b (7320-7322) | qiankun 基座 + 双 webpack 子应用，纯 babel JSX | 零漂移；单注入适配器覆盖基座+双子应用，三项目绝对路径各自正确 | 4 组基准全对 |
+
+合计 12 组「上报行号→磁盘基准」校正用例全部命中（含多行类型、泛型、压行、多子节点元素等漂移敏感样本）。
+
+### 9.3 校正机制（lineguard）
+
+1. 取页面 bundle（Vite 逐模块 / webpack eval 模块），解出内联 sourcemap；
+2. 定位上报行对应的 `__source` 字面量，用括号配平找**包含它的最内层 jsxDEV 调用起点**
+   （兼容 `jsxDEV(` 与 webpack `(0, module.jsxDEV)(` 两种形态），映回元素开标签而非最后一个子节点；
+3. map 映回位置与磁盘原文做**内容锚定**：逐字相等 / 后缀包含（压行）双向匹配，
+   多候选用上下文行打分消歧；列号按「行首即开标签→磁盘缩进+1，否则沿用上报列」换算；
+4. 任何一步失败都回退上报值并标注，不阻断定位。
+
+关键坑（已验证的死路）：ts-loader 无 `sourceMap:true` 时 map 不链回磁盘原文，
+babel 把剥类型后的代码当「源码」（sources 标 .tsx 但 sourcesContent 是中间产物）——
+所以必须内容锚定磁盘，不能只信 map。
+
+### 9.4 共存回归（7220 干净 trio，qc-ours 安装式）
+
+向已安装页面注入 bundle 后 probe 仅返回 qc-ours（mode installed）：
+基座/外来子应用仍 OWNERSHIP_UNMATCHED，我方仍 EXACT 相对路径，方案 A 语义零回归。
+
+### 9.5 已知限制与后续
+
+- **反向查询**：`source_find_elements`（源码→页面）在注入式漂移管线下会因行号不一致失配，
+  本轮未实现反向校正；注入式页面建议以「页面→源码」方向为主。
+- **端到端验收**：自动化浏览器与用户装扩展的 Chrome 是不同实例，本轮只验到适配器层；
+  用户 Chrome 的点选→开编辑器全链路等用户通知后实测。
+- 生产构建（无 `__source`）注入式天然无效，与方案 A 一致，属预期。
+- 旧 webpack trio（7210/7211/7212）去留待用户确认。

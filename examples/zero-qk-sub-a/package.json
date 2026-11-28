@@ -1,0 +1,25 @@
+{
+  "name": "zero-qk-sub-a",
+  "private": true,
+  "version": "0.1.0",
+  "description": "方案D测试：qiankun 子应用A（活动列表），零插件接入",
+  "scripts": {
+    "dev": "webpack serve"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.26.0",
+    "@babel/preset-env": "^7.26.0",
+    "@babel/preset-react": "^7.25.9",
+    "babel-loader": "^9.2.1",
+    "css-loader": "^7.1.2",
+    "html-webpack-plugin": "^5.6.3",
+    "style-loader": "^4.0.0",
+    "webpack": "^5.96.1",
+    "webpack-cli": "^5.1.4",
+    "webpack-dev-server": "^5.1.0"
+  }
+}

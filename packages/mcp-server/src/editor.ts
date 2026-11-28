@@ -1,10 +1,11 @@
 import { exec, spawn } from 'node:child_process';
-import { accessSync, constants, existsSync, realpathSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, isAbsolute, join, sep } from 'node:path';
 import type { EditorId, EditorPresetInfo, OpenEditorResult } from '@peek/protocol';
 import { EDITOR_IDS } from '@peek/protocol';
 import type { PeekConfig } from './config.js';
+import { saveConfig } from './config.js';
 
 const LAUNCH_TIMEOUT_MS = 10_000;
 
@@ -251,14 +252,30 @@ export async function launchEditor(opts: {
   });
 }
 
-/** 把适配器返回的项目相对路径解析到已注册工作区；未注册时返回 null 并给出警告 */
+export interface WorkspaceResolution {
+  absolutePath: string | null;
+  workspaceRoot: string | null;
+  warning: string | null;
+  /** 归属应用：安装式即传入 appId；注入式按路径匹配/推断得出 */
+  appId: string | null;
+}
+
+/**
+ * 解析源码路径到工作区。
+ * - 相对路径（安装式适配器）：按 appId 查已注册工作区，行为与旧版一致。
+ * - 绝对路径（注入式适配器，方案 D）：与已注册工作区最长前缀匹配；
+ *   未命中时向上找最近的 package.json 推断项目根，自动登记并带可纠正警告。
+ */
 export function resolveWorkspacePath(
   config: PeekConfig,
   appId: string | null,
   filePath: string,
-): { absolutePath: string | null; workspaceRoot: string | null; warning: string | null } {
+): WorkspaceResolution {
+  if (isAbsolute(filePath)) {
+    return resolveAbsolutePath(config, filePath);
+  }
   if (!appId) {
-    return { absolutePath: null, workspaceRoot: null, warning: '适配器未声明 appId，无法解析工作区' };
+    return { absolutePath: null, workspaceRoot: null, warning: '适配器未声明 appId，无法解析工作区', appId: null };
   }
   const root = config.workspaces[appId];
   if (!root) {
@@ -266,6 +283,7 @@ export function resolveWorkspacePath(
       absolutePath: null,
       workspaceRoot: null,
       warning: `工作区 ${appId} 未注册，先调用 workspace_register { appId: "${appId}", rootDir: 项目根目录 }`,
+      appId,
     };
   }
   const abs = join(root, filePath);
@@ -274,7 +292,64 @@ export function resolveWorkspacePath(
       absolutePath: abs,
       workspaceRoot: root,
       warning: `文件不存在于工作区: ${abs}（代码可能已改动，行号或有漂移）`,
+      appId,
     };
   }
-  return { absolutePath: abs, workspaceRoot: root, warning: null };
+  return { absolutePath: abs, workspaceRoot: root, warning: null, appId };
+}
+
+/** 注入式绝对路径归属：最长前缀匹配 -> package.json 自动发现（带警告可纠正） */
+function resolveAbsolutePath(config: PeekConfig, filePath: string): WorkspaceResolution {
+  if (filePath.includes(`${sep}node_modules${sep}`)) {
+    return {
+      absolutePath: null,
+      workspaceRoot: null,
+      warning: '文件位于 node_modules，不属于业务源码，不做归属',
+      appId: null,
+    };
+  }
+  let best: { id: string; root: string } | null = null;
+  for (const [id, root] of Object.entries(config.workspaces)) {
+    const prefix = root.endsWith('/') ? root : `${root}/`;
+    if (filePath.startsWith(prefix) && (!best || root.length > best.root.length)) {
+      best = { id, root };
+    }
+  }
+  if (best) {
+    return {
+      absolutePath: filePath,
+      workspaceRoot: best.root,
+      warning: existsSync(filePath) ? null : `文件不存在: ${filePath}（代码可能已改动，行号或有漂移）`,
+      appId: best.id,
+    };
+  }
+  // 自动发现：从文件所在目录向上找最近的 package.json
+  let dir = dirname(filePath);
+  for (;;) {
+    const pkgPath = join(dir, 'package.json');
+    if (existsSync(pkgPath)) {
+      let name: unknown = null;
+      try {
+        name = (JSON.parse(readFileSync(pkgPath, 'utf8')) as { name?: unknown }).name;
+      } catch { /* 损坏的 package.json 按目录名兜底 */ }
+      const id = typeof name === 'string' && name ? name : (dir.split(sep).pop() ?? dir);
+      config.workspaces[id] = dir;
+      saveConfig(config);
+      return {
+        absolutePath: filePath,
+        workspaceRoot: dir,
+        warning: `工作区未注册，已按 package.json 推断项目根 ${dir} 并登记为 ${id}；如不正确请用 workspace_register 纠正`,
+        appId: id,
+      };
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return {
+    absolutePath: existsSync(filePath) ? filePath : null,
+    workspaceRoot: null,
+    warning: '向上未找到 package.json，无法推断项目根；请用 workspace_register 注册后重试',
+    appId: null,
+  };
 }

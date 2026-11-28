@@ -486,7 +486,7 @@ function init(): void {
       // ---------------- 双向源码定位 ----------------
 
       case 'locator_probe': {
-        const probe = await askAdapter('probe', {});
+        const probe = await askAdapterWithInjection('probe', {});
         if (!probe.ok) return { ok: false, error: probe.error };
         return { ok: true, data: probe.data };
       }
@@ -496,7 +496,7 @@ function init(): void {
         if ('error' in resolved) return resolved.error;
         const marker = `t${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
         resolved.el.setAttribute(LOCATOR_TARGET_ATTR, marker);
-        const res = await askAdapter('resolveElement', { marker });
+        const res = await askAdapterWithInjection('resolveElement', { marker });
         resolved.el.removeAttribute(LOCATOR_TARGET_ATTR);
         if (!res.ok) return { ok: false, error: res.error };
         return { ok: true, data: { info: res.data, documentToken } };
@@ -504,7 +504,7 @@ function init(): void {
 
       case 'locator_from_source': {
         const marker = `m${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
-        const res = await askAdapter('resolveSource', {
+        const res = await askAdapterWithInjection('resolveSource', {
           filePath: r.filePath,
           line: r.line,
           column: r.column,
@@ -571,7 +571,7 @@ function init(): void {
           stopPick();
           return { ok: true, data: { picking: false } };
         }
-        const probe = await askAdapter('probe', {});
+        const probe = await askAdapterWithInjection('probe', {});
         if (!probe.ok) return { ok: false, error: probe.error };
         startPick('locate');
         return {
@@ -675,9 +675,7 @@ function init(): void {
           ok: false,
           error: {
             code: 'ADAPTER_NOT_FOUND',
-            message:
-              '页面未安装 Peek 定位适配器（或无响应）。React 18 项目需在开发入口调用 ' +
-              'installPeekReactAdapter({ appId, rootDir })，且仅开发构建启用。',
+            message: '页面定位适配器无应答（未安装且未注入，或页面非 React 18 开发构建）。',
           },
         });
       }, timeoutMs);
@@ -703,6 +701,56 @@ function init(): void {
       window.addEventListener('message', listener);
       window.postMessage({ [LOCATOR_MSG_REQ]: true, id, op, ...params }, '*');
     });
+  }
+
+  /** 请求 background 向页面主世界注入 locator-main.js（方案 D 零侵入兜底） */
+  function requestMainWorldInjection(): Promise<{ ok: boolean; message?: string }> {
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'ensure-locator' }, (r) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, message: chrome.runtime.lastError.message });
+            return;
+          }
+          resolve((r as { ok: boolean; message?: string }) ?? { ok: false });
+        });
+      } catch (e) {
+        resolve({ ok: false, message: e instanceof Error ? e.message : String(e) });
+      }
+    });
+  }
+
+  /**
+   * 适配器调用（含零侵入兜底）：先按现有契约探测；无应答时请求扩展注入
+   * 注入式适配器再重试。页面已安装适配器时首次即成功，不触发注入（精确模式优先）。
+   */
+  async function askAdapterWithInjection(
+    op: string,
+    params: Record<string, unknown>,
+  ): Promise<{ ok: true; data: unknown } | { ok: false; error: ToolError }> {
+    const first = await askAdapter(op, params, 800);
+    if (first.ok || first.error.code !== 'ADAPTER_NOT_FOUND') return first;
+    const injected = await requestMainWorldInjection();
+    if (!injected.ok) {
+      return {
+        ok: false,
+        error: {
+          code: 'ADAPTER_NOT_FOUND',
+          message: `页面无定位适配器且注入失败：${injected.message ?? '未知原因'}。仅支持 React 18 开发构建页面。`,
+        },
+      };
+    }
+    const second = await askAdapter(op, params, 2000);
+    if (!second.ok && second.error.code === 'ADAPTER_NOT_FOUND') {
+      return {
+        ok: false,
+        error: {
+          code: 'ADAPTER_NOT_FOUND',
+          message: '注入式适配器已注入但无应答。页面可能不是 React 18 开发构建，或存在多个隔离的 window。',
+        },
+      };
+    }
+    return second;
   }
 
   // ============================================================
@@ -1219,7 +1267,7 @@ function init(): void {
   async function confirmLocate(target: Element): Promise<void> {
     const marker = `p${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
     target.setAttribute(LOCATOR_TARGET_ATTR, marker);
-    const res = await askAdapter('resolveElement', { marker });
+    const res = await askAdapterWithInjection('resolveElement', { marker });
     target.removeAttribute(LOCATOR_TARGET_ATTR);
     const elementId = `el_${++counter}`;
     registry.set(elementId, target);
