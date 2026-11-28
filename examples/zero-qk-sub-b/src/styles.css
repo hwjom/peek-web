@@ -1,0 +1,9 @@
+.coupon-page { background: #fff; border-radius: 8px; padding: 16px; border: 1px solid #eef0f3; }
+.coupon-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.coupon-head h2 { font-size: 16px; margin: 0; }
+.coupon-toggle { font-size: 12px; color: #646a73; display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.coupon-table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+.coupon-table th, .coupon-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eef0f3; font-size: 13px; }
+.coupon-table th { color: #646a73; font-weight: 500; background: #fafbfc; }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.coupon-foot { color: #8f959e; font-size: 12px; margin: 10px 0 0; }

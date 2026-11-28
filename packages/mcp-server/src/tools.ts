@@ -16,6 +16,8 @@ import { exportImages, saveArtifact } from './files.js';
 import type { PeekConfig } from './config.js';
 import { saveConfig } from './config.js';
 import { detectEditors, launchEditor, resolveWorkspacePath } from './editor.js';
+import { correctInjectedLocation } from './lineguard.js';
+import type { LineCorrection } from './lineguard.js';
 
 const DEFAULT_HTML_CHARS = 50_000;
 const DEFAULT_BODY_CHARS = 30_000;
@@ -544,7 +546,7 @@ export function registerTools(
   function resolveWorkspace(
     appId: string | null,
     filePath: string,
-  ): { absolutePath: string | null; workspaceRoot: string | null; warning: string | null } {
+  ): ReturnType<typeof resolveWorkspacePath> {
     return resolveWorkspacePath(config, appId, filePath);
   }
 
@@ -637,7 +639,7 @@ export function registerTools(
       inputSchema: {
         tabId: z.number().optional().describe('缺省时使用最近一次选取所在标签页'),
         appId: z.string().optional().describe('与 filePath 搭配使用；缺省尝试取最近选取的 appId'),
-        filePath: z.string().optional().describe('项目相对路径，如 src/components/StatusTag.tsx'),
+        filePath: z.string().optional().describe('项目相对路径（如 src/components/StatusTag.tsx）或磁盘绝对路径（注入式定位结果）'),
         line: z.number().optional().describe('1 起始行号，默认 1'),
         column: z.number().optional().describe('1 起始列号，默认 1'),
       },
@@ -668,11 +670,35 @@ export function registerTools(
       if (!existsSync(ws.absolutePath)) {
         return toMcp(fail('INVALID_ARGUMENT', ws.warning ?? `文件不存在: ${ws.absolutePath}`));
       }
-      const editor = await openInEditor(ws.absolutePath, targetLine, targetColumn, ws.workspaceRoot);
+      // 注入式绝对路径：打开前同样走行号兜底
+      let openLine = targetLine;
+      let openColumn = targetColumn;
+      let lineCorrection: LineCorrection | null = null;
+      if (isAbsolute(targetFile)) {
+        const ctxTab = resolveTab(tabId);
+        let pageUrl: string | null = null;
+        if (ctxTab !== null) {
+          const pi = await bridge.sendCommand('page_info', { tabId: ctxTab });
+          pageUrl = pi.ok ? ((pi.data as { url?: string }).url ?? null) : null;
+        }
+        lineCorrection = await correctInjectedLocation({
+          pageUrl,
+          absolutePath: ws.absolutePath,
+          workspaceRoot: ws.workspaceRoot,
+          line: targetLine,
+          column: targetColumn,
+        });
+        openLine = lineCorrection.line;
+        openColumn = lineCorrection.column;
+      }
+      const editor = await openInEditor(ws.absolutePath, openLine, openColumn, ws.workspaceRoot);
       if (!editor.launched) {
         return toMcp(fail('EDITOR_LAUNCH_FAILED', editor.error ?? '编辑器启动失败'));
       }
-      return toMcp(ok({ editor, absolutePath: editor.absolutePath }));
+      return toMcp(ok(
+        { editor, absolutePath: editor.absolutePath, lineCorrection },
+        { warnings: lineCorrection?.warning ? [lineCorrection.warning] : [] },
+      ));
     },
   );
 
@@ -680,7 +706,7 @@ export function registerTools(
     'source_locate',
     {
       description:
-        '页面 -> 源码：定位元素对应的源码位置（需页面接入开发态适配器）。返回证据等级 EXACT/COMPONENT/UNRESOLVED、父组件链与工作区绝对路径；openEditor=true 时在本机编辑器打开对应行。无法定位时如实返回 UNRESOLVED，不猜测。',
+        '页面 -> 源码：定位元素对应的源码位置。页面已安装适配器走精确模式；未安装时扩展自动注入注入式适配器（业务代码零改动，仅限 React 18 开发构建）。返回证据等级 EXACT/COMPONENT/UNRESOLVED、父组件链与工作区绝对路径；openEditor=true 时在本机编辑器打开对应行。无法定位时如实返回 UNRESOLVED，不猜测。',
       inputSchema: {
         tabId: z.number().optional(),
         elementId: z.string().optional().describe('dom_query 返回的引用'),
@@ -713,12 +739,28 @@ export function registerTools(
       }
       const ws = resolveWorkspace(info.appId, info.primary.filePath);
       if (ws.warning) warnings.push(ws.warning);
+      // 注入式（绝对路径）：行号无前置校准，按 sourcemap/磁盘校验兜底；安装式不经过这里
+      let source = info.primary;
+      let lineCorrection: LineCorrection | null = null;
+      if (isAbsolute(info.primary.filePath) && ws.absolutePath) {
+        const pi = await bridge.sendCommand('page_info', { tabId: t.tabId });
+        const pageUrl = pi.ok ? ((pi.data as { url?: string }).url ?? null) : null;
+        lineCorrection = await correctInjectedLocation({
+          pageUrl,
+          absolutePath: ws.absolutePath,
+          workspaceRoot: ws.workspaceRoot,
+          line: info.primary.line,
+          column: info.primary.column,
+        });
+        if (lineCorrection.warning) warnings.push(lineCorrection.warning);
+        source = { ...info.primary, line: lineCorrection.line, column: lineCorrection.column };
+      }
       let editor: Awaited<ReturnType<typeof openInEditor>> | null = null;
       if (openEditor) {
         if (!ws.absolutePath || !ws.workspaceRoot) {
           return toMcp(fail('WORKSPACE_NOT_FOUND', ws.warning ?? '工作区未注册，无法打开编辑器'));
         }
-        editor = await openInEditor(ws.absolutePath, info.primary.line, info.primary.column, ws.workspaceRoot);
+        editor = await openInEditor(ws.absolutePath, source.line, source.column, ws.workspaceRoot);
         if (!editor.launched) {
           warnings.push(`编辑器打开失败: ${editor.error}（可用 editor_set 切换编辑器或调整自定义命令）`);
         }
@@ -727,10 +769,11 @@ export function registerTools(
         {
           resolved: true,
           evidence: info.evidence,
-          appId: info.appId,
-          source: info.primary,
+          appId: ws.appId ?? info.appId,
+          source,
           absolutePath: ws.absolutePath,
           componentChain: info.componentChain,
+          lineCorrection,
           editor,
         },
         { warnings },

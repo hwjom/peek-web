@@ -140,6 +140,8 @@ export const LOCATOR_MSG_RES = '__peekLocatorRes';
 /** 适配器给目标/命中元素打的临时标记属性，内容脚本读取后立即移除 */
 export const LOCATOR_TARGET_ATTR = 'data-peek-loc-target';
 export const LOCATOR_MARK_ATTR = 'data-peek-loc-mark';
+/** 注入式适配器的固定 appId：业务零声明，filePath 为磁盘绝对路径，归属由服务端按路径判定 */
+export const LOCATOR_INJECTED_APP_ID = '__injected__';
 
 // ---------------- 用户元素对话（人 -> AI 反向通道） ----------------
 

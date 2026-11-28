@@ -563,6 +563,22 @@ async function getNetworkBodies(
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const m = msg as { type: string; port?: number; payload?: unknown };
+  // 内容脚本：页面无安装式适配器 -> 按需向主世界注入注入式定位适配器（方案 D 零侵入）
+  if (m.type === 'ensure-locator') {
+    const tabId = sender.tab?.id;
+    if (tabId === undefined) {
+      sendResponse({ ok: false, message: '无法识别来源标签页' });
+      return false;
+    }
+    chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['locator-main.js'],
+      world: 'MAIN',
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, message: e instanceof Error ? e.message : String(e) }));
+    return true;
+  }
   // 内容脚本：用户在页面上完成了一次选取 -> 转发给服务端缓存
   if (m.type === 'locator-pick') {
     const tabId = sender.tab?.id;
