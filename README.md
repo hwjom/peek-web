@@ -131,7 +131,7 @@ AI ──reply_to_user──> 页面对话面板展示回复（面板关闭则�
 
 ### 新增命令（元素数据血缘）
 
-23. `element_lineage`（读取类免授权）：先 `network_start`（reload=true）让页面数据请求入捕获，再对渲染接口数据的元素（如 playground 金额节点）调用 → 核对三段证据链：candidates 含货币/千分位还原数值；network.matches 给出 url + JSONPath + matchType（EXACT_STRING / FORMATTED_NUMBER / PLAIN_NUMBER）按 score 降序；source 段与 `source_locate` 一致（含 lineCorrection）
+23. `element_lineage`（读取类免授权）：测试台 `examples/lineage-lab`（端口 5190，纯业务零 peek，页面从 `/api/report` 取数渲染）。先 `network_start`（reload=true），再对成交金额节点（`.amount`）调用 → 核对三段证据链：candidates 含货币/千分位还原数值 8240；network.matches 给出 url + JSONPath（`$.data.totalAmount`）+ matchType（EXACT_STRING / FORMATTED_NUMBER / PLAIN_NUMBER）按 score 降序；source 段与 `source_locate` 一致（含 lineCorrection）。转化率 `.rate`（12.5%）、状态 `.status`（已完成→字符串叶子）、订单数 `.count`（3→小整数降权）各验一遍
 24. 异常路径：未开抓包 → network 段为空并警告指引 network_start；显式传不存在的 captureId → CAPTURE_NOT_FOUND；正文不可得请求逐项进 network.skipped；非 React/生产页 → source 段 UNRESOLVED 但接口段照常；小整数（如 "3"）命中带低区分度警告；`value` 参数可手动指定匹配文本；`openEditor=true` 打开源码行
 25. 单元验证：`node packages/mcp-server/scripts/lineage-test.mjs`（16 组：候选提取/格式化数字/JSONPath/打分/去重/请求过滤）
 

@@ -1,0 +1,29 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: "PingFang SC", system-ui, sans-serif;
+  background: #f5f6f2;
+  color: #1c2420;
+}
+.page { max-width: 760px; margin: 0 auto; padding: 32px 20px 60px; }
+h1 { font-size: 26px; margin: 0 0 20px; }
+h2 { font-size: 18px; margin: 30px 0 12px; }
+.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.card {
+  background: #fff; border: 1px solid #e2e6dd; border-radius: 12px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 6px;
+}
+.label { font-size: 12px; color: #6b776f; }
+.card strong { font-size: 20px; }
+.amount { color: #176b4d; }
+.orders { width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; }
+.orders th, .orders td { text-align: left; padding: 10px 14px; border-bottom: 1px solid #eef1ea; font-size: 14px; }
+.orders th { background: #f0f3ec; font-size: 12px; color: #6b776f; }
+.row-amount { font-variant-numeric: tabular-nums; }
+.reload {
+  margin-top: 22px; padding: 9px 18px; border: 1px solid #176b4d; border-radius: 8px;
+  background: #fff; color: #176b4d; font-size: 14px; cursor: pointer;
+}
+.reload:hover { background: #eaf5ef; }
+.loading, .error { padding: 40px; text-align: center; }
+.error { color: #b3402f; }
