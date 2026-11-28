@@ -375,7 +375,10 @@ function init(): void {
       case 'element_viewport_rect': {
         const resolved = resolveElement(r);
         if ('error' in resolved) return resolved.error;
-        const b = resolved.el.getBoundingClientRect();
+        const el = resolved.el as HTMLElement;
+        // CDP 鼠标事件只在视口内命中，先把元素滚动到视口中央再取坐标
+        el.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+        const b = el.getBoundingClientRect();
         return { ok: true, data: { x: b.x, y: b.y, width: b.width, height: b.height, documentToken } };
       }
 
