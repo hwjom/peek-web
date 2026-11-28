@@ -236,12 +236,92 @@ function init(): void {
           }
         } else if (action === 'scroll') {
           node.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior });
+        } else if (action === 'hover') {
+          node.scrollIntoView({ block: 'center' });
+          const b = node.getBoundingClientRect();
+          const cx = b.x + b.width / 2;
+          const cy = b.y + b.height / 2;
+          const init = { bubbles: true, cancelable: true, clientX: cx, clientY: cy };
+          node.dispatchEvent(new PointerEvent('pointerover', init));
+          node.dispatchEvent(new PointerEvent('pointerenter', { ...init, bubbles: false }));
+          node.dispatchEvent(new MouseEvent('mouseover', init));
+          node.dispatchEvent(new MouseEvent('mouseenter', { ...init, bubbles: false }));
+          node.dispatchEvent(new MouseEvent('mousemove', init));
+        } else if (action === 'select') {
+          if (!(node instanceof HTMLSelectElement)) {
+            return err('INVALID_ARGUMENT', 'select 动作仅适用于 <select> 元素');
+          }
+          node.scrollIntoView({ block: 'center' });
+          node.focus();
+          const opts = Array.from(node.options);
+          let idx = -1;
+          if (r.value !== undefined) {
+            const want = String(r.value);
+            idx = opts.findIndex((o) => o.value === want || o.text === want || o.label === want);
+          } else if (r.index !== undefined) {
+            idx = Number(r.index);
+          }
+          if (idx < 0 || idx >= opts.length) {
+            return err('INVALID_ARGUMENT', `未找到匹配选项（value/index 无命中），共 ${opts.length} 项`);
+          }
+          node.selectedIndex = idx;
+          node.dispatchEvent(new Event('input', { bubbles: true }));
+          node.dispatchEvent(new Event('change', { bubbles: true }));
+          return {
+            ok: true,
+            data: {
+              action, selectedIndex: idx, selectedValue: opts[idx].value,
+              selectedText: opts[idx].text, urlBefore, urlAfter: location.href, documentToken,
+            },
+          };
+        } else if (action === 'focus') {
+          node.scrollIntoView({ block: 'center' });
+          node.focus();
+        } else if (action === 'check') {
+          if (!(node instanceof HTMLInputElement) || (node.type !== 'checkbox' && node.type !== 'radio')) {
+            return err('INVALID_ARGUMENT', 'check 动作仅适用于 checkbox / radio');
+          }
+          const want = r.checked !== false;
+          if (node.checked !== want) node.click();
         } else {
           return err('INVALID_ARGUMENT', `未知动作: ${action}`);
         }
         return {
           ok: true,
           data: { action, urlBefore, urlAfter: location.href, documentToken },
+        };
+      }
+
+      case 'drag_prepare': {
+        const src = resolveElement({ elementId: r.sourceElementId, selector: r.sourceSelector });
+        if ('error' in src) return src.error;
+        const dst = resolveElement({ elementId: r.targetElementId, selector: r.targetSelector });
+        if ('error' in dst) return dst.error;
+        const source = src.el as HTMLElement;
+        const target = dst.el as HTMLElement;
+        source.scrollIntoView({ block: 'center' });
+        const dt = new DataTransfer();
+        const fire = (type: string, el: HTMLElement, cx: number, cy: number) => {
+          const ev = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt, clientX: cx, clientY: cy });
+          el.dispatchEvent(ev);
+        };
+        const sb = source.getBoundingClientRect();
+        const tb = target.getBoundingClientRect();
+        const sx = sb.x + sb.width / 2, sy = sb.y + sb.height / 2;
+        const tx = tb.x + tb.width / 2, ty = tb.y + tb.height / 2;
+        fire('dragstart', source, sx, sy);
+        fire('dragenter', target, tx, ty);
+        fire('dragover', target, tx, ty);
+        fire('drop', target, tx, ty);
+        fire('dragend', source, sx, sy);
+        return {
+          ok: true,
+          data: {
+            dragged: true,
+            sourceRect: { x: sb.x + window.scrollX, y: sb.y + window.scrollY, width: sb.width, height: sb.height },
+            targetRect: { x: tb.x + window.scrollX, y: tb.y + window.scrollY, width: tb.width, height: tb.height },
+            documentToken,
+          },
         };
       }
 
@@ -290,6 +370,32 @@ function init(): void {
           ok: true,
           data: { x: b.x + window.scrollX, y: b.y + window.scrollY, width: b.width, height: b.height, documentToken },
         };
+      }
+
+      case 'element_viewport_rect': {
+        const resolved = resolveElement(r);
+        if ('error' in resolved) return resolved.error;
+        const b = resolved.el.getBoundingClientRect();
+        return { ok: true, data: { x: b.x, y: b.y, width: b.width, height: b.height, documentToken } };
+      }
+
+      case 'mark_element': {
+        const resolved = resolveElement(r);
+        if ('error' in resolved) return resolved.error;
+        const node = resolved.el as HTMLElement;
+        const token = `pkup_${++counter}_${Date.now()}`;
+        node.setAttribute('data-peek-upload', token);
+        return { ok: true, data: { selector: `[data-peek-upload="${token}"]`, documentToken } };
+      }
+
+      case 'unmark_element': {
+        const sel = r.selector as string | undefined;
+        if (sel) {
+          document.querySelectorAll(sel).forEach((n) => n.removeAttribute('data-peek-upload'));
+        } else {
+          document.querySelectorAll('[data-peek-upload]').forEach((n) => n.removeAttribute('data-peek-upload'));
+        }
+        return { ok: true, data: { cleaned: true } };
       }
 
       case 'snapshot_collect': {

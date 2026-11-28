@@ -402,6 +402,11 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       if (denied) return { ok: false, error: denied };
       return contentCommand(tabId!, { type: 'dom_action', ...p });
     }
+    case 'drag_prepare': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return contentCommand(tabId!, { type: 'drag_prepare', ...p });
+    }
     case 'page_reload': {
       const denied = await requireAuthorized(tabId!);
       if (denied) return { ok: false, error: denied };
@@ -454,6 +459,49 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       return contentCommand(tabId!, { type: 'page_wait_for', ...p });
     case 'page_rect':
       return contentCommand(tabId!, { type: 'page_rect', ...p });
+    case 'page_key': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return pressKeys(tabId!, p);
+    }
+    case 'page_mouse': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return mouseAction(tabId!, p);
+    }
+    case 'tab_open': {
+      const url = p.url as string | undefined;
+      const active = p.active !== false;
+      const tab = await chrome.tabs.create({ url: url && url.length ? url : undefined, active });
+      if (tab.id === undefined) return err('INTERNAL_ERROR', '创建标签页失败');
+      if (url && /^https?:\/\//i.test(url)) {
+        await waitTabComplete(tab.id, (p.timeoutMs as number) ?? 20_000);
+      }
+      return { ok: true, data: { tabId: tab.id, windowId: tab.windowId, url: tab.url ?? url ?? '', active } };
+    }
+    case 'tab_close': {
+      const ids = Array.isArray(p.tabIds) ? (p.tabIds as number[]) : p.tabId !== undefined ? [p.tabId as number] : [];
+      if (ids.length === 0) return err('INVALID_ARGUMENT', '需要 tabId 或 tabIds');
+      const closed: number[] = [];
+      for (const id of ids) {
+        await chrome.tabs.remove(id).then(() => closed.push(id)).catch(() => undefined);
+      }
+      return { ok: true, data: { closed, failed: ids.filter((i) => !closed.includes(i)) } };
+    }
+    case 'tab_activate': {
+      const id = p.tabId as number;
+      const tab = await chrome.tabs.update(id, { active: true }).catch(() => null);
+      if (!tab) return err('TAB_NOT_FOUND', `标签页 ${id} 不存在`);
+      if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+      return { ok: true, data: { tabId: id, active: true } };
+    }
+    case 'page_handle_dialog':
+      return handleDialog(tabId!, p);
+    case 'page_upload_file': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return uploadFile(tabId!, p);
+    }
     case 'console_start': {
       const denied = await requireAuthorized(tabId!);
       if (denied) return { ok: false, error: denied };
@@ -559,6 +607,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId === undefined) return;
+  if (method === 'Page.javascriptDialogOpening') {
+    const pp = (params ?? {}) as Record<string, any>;
+    pendingDialogs.set(tabId, { type: pp.type ?? 'alert', message: pp.message ?? '', defaultPrompt: pp.defaultPrompt });
+  }
+  if (method === 'Page.javascriptDialogClosed') {
+    pendingDialogs.delete(tabId);
+  }
   if (consoleBuffers.has(tabId)) handleConsoleEvent(tabId, method, (params ?? {}) as Record<string, any>);
   const captureId = captures.get(tabId);
   if (!captureId) return;
@@ -730,6 +785,82 @@ async function takeScreenshot(tabId: number, p: Record<string, unknown>): Promis
   return { ok: true, data };
 }
 
+// ---------------- 键盘 / 鼠标（CDP Input，trusted 事件） ----------------
+
+/** 常见键名 -> windowsVirtualKeyCode（CDP 需要；字母数字取大写码） */
+function keyCodeFor(key: string): number {
+  const named: Record<string, number> = {
+    Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+    Home: 36, End: 35, PageUp: 33, PageDown: 34, Space: 32, ' ': 32,
+    Shift: 16, Control: 17, Alt: 18, Meta: 91,
+  };
+  if (named[key] !== undefined) return named[key];
+  if (key.length === 1) return key.toUpperCase().charCodeAt(0);
+  if (/^F\d{1,2}$/.test(key)) return 111 + Number(key.slice(1));
+  return 0;
+}
+
+async function pressKeys(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const keys = Array.isArray(p.keys) ? (p.keys as string[]) : p.key ? [String(p.key)] : [];
+  if (keys.length === 0) return err('INVALID_ARGUMENT', '需要 key 或 keys');
+  // 可选先聚焦目标元素
+  if (p.elementId || p.selector) {
+    const focus = await contentCommand(tabId, { type: 'dom_action', elementId: p.elementId, selector: p.selector, action: 'focus' });
+    if (!focus.ok) return focus;
+  }
+  const r = await withDebugger(tabId, async (send) => {
+    for (const key of keys) {
+      const code = keyCodeFor(key);
+      const text = key.length === 1 ? key : key === 'Enter' ? '\r' : undefined;
+      await send('Input.dispatchKeyEvent', {
+        type: text ? 'keyDown' : 'rawKeyDown', key, code: key, windowsVirtualKeyCode: code,
+        nativeVirtualKeyCode: code, text, unmodifiedText: text,
+      });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+    }
+    return { pressed: keys };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: { action: 'press_key', keys, documentToken: null } };
+}
+
+async function mouseAction(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const action = (p.action as string) ?? 'click';
+  const button = (p.button as string) ?? 'left';
+  const clickCount = (p.clickCount as number) ?? 1;
+  let x = p.x as number | undefined;
+  let y = p.y as number | undefined;
+  // 元素定位：取视口中心坐标（CDP Input 用视口 CSS 坐标）
+  if ((p.elementId || p.selector) && (x === undefined || y === undefined)) {
+    const vr = await contentCommand(tabId, { type: 'element_viewport_rect', elementId: p.elementId, selector: p.selector });
+    if (!vr.ok) return vr;
+    const v = vr.data as { x: number; y: number; width: number; height: number };
+    x = v.x + v.width / 2;
+    y = v.y + v.height / 2;
+  }
+  if (x === undefined || y === undefined) return err('INVALID_ARGUMENT', '需要 x/y 或 elementId/selector');
+  const r = await withDebugger(tabId, async (send) => {
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    if (action === 'move' || action === 'hover') return { x, y, action };
+    if (action === 'down') {
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount });
+      return { x, y, action };
+    }
+    if (action === 'up') {
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount });
+      return { x, y, action };
+    }
+    // click / dblclick
+    const count = action === 'dblclick' ? 2 : clickCount;
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: count });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: count });
+    return { x, y, action };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: { ...r.data, button } };
+}
+
 // ---------------- a11y 快照 ----------------
 
 async function takeSnapshot(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
@@ -833,6 +964,104 @@ function navigateTab(tabId: number, url: string, timeoutMs: number): Promise<Con
     chrome.tabs.onUpdated.addListener(listener);
     chrome.tabs.update(tabId, { url }).catch((e) => finish(err('NAVIGATION_FAILED', String(e))));
   });
+}
+
+// ---------------- 标签页管理 / 对话框 / 文件上传 ----------------
+
+function waitTabComplete(tabId: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
+    };
+    const listener = (updatedId: number, info: chrome.tabs.TabChangeInfo) => {
+      if (updatedId === tabId && info.status === 'complete') finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => { if (t.status === 'complete') finish(); }).catch(finish);
+  });
+}
+
+/** tabId -> 最近一个待处理 JS 对话框 */
+const pendingDialogs = new Map<number, { type: string; message: string; defaultPrompt?: string }>();
+
+async function handleDialog(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const accept = p.accept !== false;
+  const promptText = p.promptText as string | undefined;
+  const timeoutMs = (p.timeoutMs as number) ?? 5000;
+  const r = await withDebugger(tabId, async (send) => {
+    await send('Page.enable');
+    // 已有待处理对话框（此前开启过调试会话时捕获）
+    const existing = pendingDialogs.get(tabId);
+    if (existing) {
+      await send('Page.handleJavaScriptDialog', { accept, promptText });
+      pendingDialogs.delete(tabId);
+      return { handled: true, dialog: existing, accept };
+    }
+    // 等待新对话框出现
+    const dialog = await new Promise<{ type: string; message: string; defaultPrompt?: string } | null>((resolve) => {
+      let settled = false;
+      const finish = (v: typeof dialog) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        chrome.debugger.onEvent.removeListener(onEv);
+        resolve(v);
+      };
+      const onEv = (source: chrome.debugger.Debuggee, method: string, params: any) => {
+        if (source.tabId !== tabId || method !== 'Page.javascriptDialogOpening') return;
+        const d = { type: params?.type ?? 'alert', message: params?.message ?? '', defaultPrompt: params?.defaultPrompt };
+        pendingDialogs.set(tabId, d);
+        finish(d);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      chrome.debugger.onEvent.addListener(onEv);
+    });
+    if (!dialog) return { handled: false, reason: 'timeout' };
+    await send('Page.handleJavaScriptDialog', { accept, promptText });
+    pendingDialogs.delete(tabId);
+    return { handled: true, dialog, accept };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: r.data };
+}
+
+async function uploadFile(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const files = Array.isArray(p.files) ? (p.files as string[]) : p.file ? [String(p.file)] : [];
+  if (files.length === 0) return err('INVALID_ARGUMENT', '需要 file 或 files（本机绝对路径）');
+  if (!p.elementId && !p.selector) return err('INVALID_ARGUMENT', '需要 elementId 或 selector 定位 <input type=file>');
+  const r = await withDebugger(tabId, async (send) => {
+    await send('DOM.enable');
+    const doc = await send('DOM.getDocument', { depth: -1, pierce: true });
+    const root = doc.root.nodeId as number;
+    let nodeId: number | undefined;
+    let markedSelector: string | undefined;
+    if (p.selector) {
+      const q = await send('DOM.querySelector', { nodeId: root, selector: p.selector });
+      nodeId = q.nodeId as number;
+    } else {
+      // elementId -> 内容脚本临时标记 -> 选择器查询
+      const mark = await contentCommand(tabId, { type: 'mark_element', elementId: p.elementId });
+      if (!mark.ok) throw new Error(mark.error?.message ?? '元素定位失败');
+      markedSelector = (mark.data as { selector: string }).selector;
+      const q = await send('DOM.querySelector', { nodeId: root, selector: markedSelector });
+      nodeId = q.nodeId as number;
+    }
+    try {
+      if (!nodeId) throw new Error('未找到文件输入元素');
+      await send('DOM.setFileInputFiles', { files, nodeId });
+      return { uploaded: files, count: files.length };
+    } finally {
+      if (markedSelector) await contentCommand(tabId, { type: 'unmark_element', selector: markedSelector }).catch(() => undefined);
+    }
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: r.data };
 }
 
 // ---------------- 控制台采集 ----------------

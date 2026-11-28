@@ -383,6 +383,15 @@ export type ExtensionCommand =
   | 'page_navigate'
   | 'page_wait_for'
   | 'page_rect'
+  | 'element_viewport_rect'
+  | 'drag_prepare'
+  | 'page_key'
+  | 'page_mouse'
+  | 'tab_open'
+  | 'tab_close'
+  | 'tab_activate'
+  | 'page_handle_dialog'
+  | 'page_upload_file'
   | 'console_start'
   | 'console_read'
   | 'console_stop';
@@ -420,6 +429,10 @@ export interface ContentRequest {
     | 'chat_message_status'
     | 'page_wait_for'
     | 'page_rect'
+    | 'element_viewport_rect'
+    | 'drag_prepare'
+    | 'mark_element'
+    | 'unmark_element'
     | 'snapshot_collect';
   [key: string]: unknown;
 }
