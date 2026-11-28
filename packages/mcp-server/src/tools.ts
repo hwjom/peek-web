@@ -20,6 +20,10 @@ import { saveConfig } from './config.js';
 import { detectEditors, launchEditor, resolveWorkspacePath } from './editor.js';
 import { correctInjectedLocation } from './lineguard.js';
 import type { LineCorrection } from './lineguard.js';
+import {
+  extractCandidates, matchBody, isMatchableRequest, parseBodyJson, dedupeMatches,
+} from './lineage.js';
+import type { LineageMatch, LineageSkipped } from './lineage.js';
 
 const DEFAULT_HTML_CHARS = 50_000;
 const DEFAULT_BODY_CHARS = 30_000;
@@ -1311,6 +1315,186 @@ export function registerTools(
         if (ws.warning) warnings.push(ws.warning);
       }
       return toMcp(ok({ pick: { ...pick, element: { ...pick.element, tabId: t.tabId }, absolutePath } }, { warnings }));
+    },
+  );
+
+  // ---------- 元素数据血缘（元素 -> 接口字段 -> 源码） ----------
+  server.registerTool(
+    'element_lineage',
+    {
+      description:
+        '元素数据血缘：读取元素渲染文本，提取候选值（货币/千分位/百分数自动还原数值），在抓包会话的 JSON 响应叶子中匹配来源字段（返回 url + JSONPath + 匹配类型 + 置信度分），并给出该元素的源码位置与父组件链，形成「元素 → 接口字段 → 源码」证据链。读取类免授权。接口段需要抓包会话（缺省用该标签页活动抓包，可显式传 captureId）；未开抓包/无匹配/正文不可得均如实标注，不猜测。小整数（0/1/2…）命中区分度低，已降权并提示。',
+      inputSchema: {
+        tabId: z.number().optional(),
+        elementId: z.string().optional().describe('dom_query 返回的引用'),
+        selector: z.string().optional().describe('CSS 选择器（与 elementId 二选一）'),
+        captureId: z.string().optional().describe('抓包会话；缺省用该标签页当前活动抓包'),
+        value: z.string().optional().describe('手动指定要匹配的文本（缺省读元素 textContent）'),
+        maxRequests: z.number().optional().describe('最多拉取多少个响应正文做匹配，默认 30（按时间倒序）'),
+        limit: z.number().optional().describe('返回命中上限，默认 20'),
+        openEditor: z.boolean().optional().default(false).describe('源码段解析成功时在本机编辑器打开'),
+      },
+    },
+    async ({ tabId, elementId, selector, captureId, value, maxRequests = 30, limit = 20, openEditor }) => {
+      if (!elementId && !selector) {
+        return toMcp(fail('INVALID_ARGUMENT', 'elementId 与 selector 至少提供一个'));
+      }
+      const t = requireTab(tabId);
+      if ('err' in t) return toMcp(t.err);
+      const warnings: string[] = [];
+
+      // 1) 元素文本
+      let text = value ?? '';
+      if (value === undefined) {
+        const r = await bridge.sendCommand('dom_read', {
+          tabId: t.tabId, elementId, selector, properties: ['textContent'], maxChars: 2000,
+        });
+        if (!r.ok) return toMcp(r);
+        const d = r.data as { values: { textContent?: string | null } };
+        text = d.values.textContent ?? '';
+      }
+      const candidates = extractCandidates(text);
+      if (candidates.length === 0) {
+        warnings.push('元素文本为空或无可提取的候选值，接口匹配段跳过；可用 value 参数手动指定要匹配的文本');
+      }
+
+      // 2) 接口段：抓包 JSON 叶子匹配
+      let cap = null as ReturnType<typeof store.get> | null;
+      if (captureId) {
+        cap = store.get(captureId) ?? null;
+        if (!cap) return toMcp(fail('CAPTURE_NOT_FOUND', `抓包会话 ${captureId} 不存在`));
+      } else {
+        cap = store.findActiveByTab(t.tabId) ?? null;
+      }
+      let scannedRequests = 0;
+      let matchableTotal = 0;
+      const skipped: LineageSkipped[] = [];
+      let allMatches: LineageMatch[] = [];
+      if (!cap) {
+        warnings.push('该标签页没有可用的抓包会话，接口段缺失。先 network_start（必要时 reload=true）再重新触发数据加载');
+      } else if (candidates.length > 0) {
+        const reqs = [...cap.requests.values()]
+          .filter(isMatchableRequest)
+          .sort((a, b) => b.startTime - a.startTime);
+        matchableTotal = reqs.length;
+        for (const req of reqs.slice(0, Math.max(1, maxRequests))) {
+          scannedRequests++;
+          const r = await bridge.sendCommand('network_get', {
+            tabId: cap.tabId, captureId: cap.captureId, requestId: req.requestId,
+            includeRequestBody: false, includeResponseBody: true,
+          });
+          if (!r.ok) {
+            skipped.push({ requestId: req.requestId, url: req.url, reason: r.error?.message ?? '正文获取失败' });
+            continue;
+          }
+          const d = r.data as { body?: string | null; base64Encoded?: boolean; bodyError?: string | null };
+          if (d.bodyError || d.body == null) {
+            skipped.push({ requestId: req.requestId, url: req.url, reason: d.bodyError ?? '正文不可得' });
+            continue;
+          }
+          if (d.base64Encoded) {
+            skipped.push({ requestId: req.requestId, url: req.url, reason: '二进制正文，非 JSON' });
+            continue;
+          }
+          const json = parseBodyJson(d.body);
+          if (json === null) {
+            skipped.push({ requestId: req.requestId, url: req.url, reason: '非 JSON 正文或超出解析上限' });
+            continue;
+          }
+          allMatches.push(...matchBody(json, candidates, req));
+        }
+        if (matchableTotal > scannedRequests) {
+          warnings.push(`可匹配请求共 ${matchableTotal} 个，本次按时间倒序扫描 ${scannedRequests} 个，可用 maxRequests 调整`);
+        }
+        if (skipped.length > 0) {
+          warnings.push(`${skipped.length} 个请求正文不可得已跳过，逐项原因见 network.skipped`);
+        }
+      }
+      const deduped = dedupeMatches(allMatches).sort((a, b) => b.score - a.score);
+      const matches = deduped.slice(0, Math.max(1, limit));
+      if (deduped.some((m) => m.matchType === 'PLAIN_NUMBER' && m.score <= 15)) {
+        warnings.push('存在小整数裸数值命中，区分度低（任何响应都可能出现 0/1/2），仅供参考');
+      }
+      if (cap && candidates.length > 0 && deduped.length === 0) {
+        warnings.push('已扫描的响应中没有匹配到候选值：数据可能来自抓包前的请求、WebSocket、或前端本地计算');
+      }
+
+      // 3) 源码段：复用页面 -> 源码定位
+      let source: Record<string, unknown>;
+      const lr = await bridge.sendCommand('locator_from_element', {
+        tabId: t.tabId, elementId, selector,
+      });
+      if (!lr.ok) {
+        source = { resolved: false, reason: 'LOCATOR_FAILED' };
+        warnings.push(`源码定位失败: ${lr.error?.message ?? '未知错误'}（接口段结果不受影响）`);
+      } else {
+        const { info } = lr.data as { info: ElementSourceInfo };
+        if (info.evidence === 'UNRESOLVED' || !info.primary) {
+          source = {
+            resolved: false,
+            evidence: 'UNRESOLVED',
+            reason: info.reason ?? 'NO_SOURCE_MAPPING',
+            componentChain: info.componentChain,
+          };
+          warnings.push('该节点没有可用的源码映射（非开发态 React / 依赖库节点），不做猜测');
+        } else {
+          const ws = resolveWorkspace(info.appId, info.primary.filePath);
+          if (ws.warning) warnings.push(ws.warning);
+          let src = info.primary;
+          let lineCorrection: LineCorrection | null = null;
+          if (isAbsolute(info.primary.filePath) && ws.absolutePath) {
+            const pi = await bridge.sendCommand('page_info', { tabId: t.tabId });
+            const pageUrl = pi.ok ? ((pi.data as { url?: string }).url ?? null) : null;
+            lineCorrection = await correctInjectedLocation({
+              pageUrl,
+              absolutePath: ws.absolutePath,
+              workspaceRoot: ws.workspaceRoot,
+              line: info.primary.line,
+              column: info.primary.column,
+            });
+            if (lineCorrection.warning) warnings.push(lineCorrection.warning);
+            src = { ...info.primary, line: lineCorrection.line, column: lineCorrection.column };
+          }
+          let editor: Awaited<ReturnType<typeof openInEditor>> | null = null;
+          if (openEditor) {
+            if (!ws.absolutePath || !ws.workspaceRoot) {
+              warnings.push(ws.warning ?? '工作区未注册，无法打开编辑器');
+            } else {
+              editor = await openInEditor(ws.absolutePath, src.line, src.column, ws.workspaceRoot);
+              if (!editor.launched) {
+                warnings.push(`编辑器打开失败: ${editor.error}（可用 editor_set 切换编辑器）`);
+              }
+            }
+          }
+          source = {
+            resolved: true,
+            evidence: info.evidence,
+            appId: ws.appId ?? info.appId,
+            source: src,
+            absolutePath: ws.absolutePath,
+            componentChain: info.componentChain,
+            lineCorrection,
+            editor,
+          };
+        }
+      }
+
+      return toMcp(ok(
+        {
+          element: { tabId: t.tabId, elementId: elementId ?? null, selector: selector ?? null, textPreview: text.slice(0, 200) },
+          candidates,
+          network: {
+            captureId: cap?.captureId ?? null,
+            matchableTotal,
+            scannedRequests,
+            skipped,
+            totalMatches: deduped.length,
+            matches,
+          },
+          source,
+        },
+        { warnings, truncated: deduped.length > matches.length },
+      ));
     },
   );
 

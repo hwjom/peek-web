@@ -129,6 +129,12 @@ AI ──reply_to_user──> 页面对话面板展示回复（面板关闭则�
 21. `page_upload_file`：selector/elementId 定位 `<input type=file>`，CDP `DOM.setFileInputFiles`；核对文件名与大小回显，标记位用完即清
 22. 隔阂核对：既有 `react-playground/src` 与适配器源码未改；interaction-lab 为纯新增，不导入任何 `@peek` 包；交互命令不读取业务侧定位钩子
 
+### 新增命令（元素数据血缘）
+
+23. `element_lineage`（读取类免授权）：先 `network_start`（reload=true）让页面数据请求入捕获，再对渲染接口数据的元素（如 playground 金额节点）调用 → 核对三段证据链：candidates 含货币/千分位还原数值；network.matches 给出 url + JSONPath + matchType（EXACT_STRING / FORMATTED_NUMBER / PLAIN_NUMBER）按 score 降序；source 段与 `source_locate` 一致（含 lineCorrection）
+24. 异常路径：未开抓包 → network 段为空并警告指引 network_start；显式传不存在的 captureId → CAPTURE_NOT_FOUND；正文不可得请求逐项进 network.skipped；非 React/生产页 → source 段 UNRESOLVED 但接口段照常；小整数（如 "3"）命中带低区分度警告；`value` 参数可手动指定匹配文本；`openEditor=true` 打开源码行
+25. 单元验证：`node packages/mcp-server/scripts/lineage-test.mjs`（16 组：候选提取/格式化数字/JSONPath/打分/去重/请求过滤）
+
 ## 双向源码定位（开发态）
 
 页面 ⇄ 源码的双向定位，依赖页面接入开发态适配器（当前支持 **React 18 + 开发构建**；React 19 移除了 `fiber._debugSource`，暂不支持）。
