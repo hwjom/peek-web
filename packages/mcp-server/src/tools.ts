@@ -549,7 +549,8 @@ export function registerTools(
     format?: 'png' | 'jpeg';
     quality?: number;
     fullPage?: boolean;
-    scale?: number;
+    /** 整页强制 CSS 像素（DPR1）控体积；仅内联截图传 true */
+    cssPixel?: boolean;
     elementId?: string;
     selector?: string;
   }
@@ -569,7 +570,7 @@ export function registerTools(
       format: opts.format,
       quality: opts.quality,
       fullPage: opts.fullPage,
-      scale: opts.scale,
+      cssPixel: opts.cssPixel,
       clip,
     });
     return r as ToolResult<ScreenshotResult>;
@@ -600,7 +601,7 @@ export function registerTools(
       const t = requireTab(tabId);
       if ('err' in t) return toMcp(t.err);
       const r = await runScreenshot(t.tabId, {
-        format, quality, fullPage, scale: fullPage ? 1 : undefined, elementId, selector,
+        format, quality, fullPage, cssPixel: fullPage, elementId, selector,
       });
       if (!r.ok || !r.data) return toMcp(r);
       const d = r.data;

@@ -654,36 +654,71 @@ async function getNetworkBodies(
 
 // ---------------- 截图 ----------------
 
+/** 从图片二进制头解析真实宽高（PNG IHDR / JPEG SOF），解析不出返回 null */
+function imageSizeFromBase64(base64: string, format: 'png' | 'jpeg'): { width: number; height: number } | null {
+  try {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (format === 'png') {
+      if (bytes.length < 24 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return null;
+      return { width: dv.getUint32(16), height: dv.getUint32(20) };
+    }
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i++; continue; }
+      const marker = bytes[i + 1];
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isSof) return { height: dv.getUint16(i + 5), width: dv.getUint16(i + 7) };
+      const segLen = dv.getUint16(i + 2);
+      i += 2 + segLen;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function takeScreenshot(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
   const format: 'png' | 'jpeg' = p.format === 'jpeg' ? 'jpeg' : 'png';
   const fullPage = Boolean(p.fullPage);
+  /** 内联整页强制按 CSS 像素（DPR1）出图控体积；其余场景保留原生 DPR */
+  const cssPixel = Boolean(p.cssPixel);
   const clipIn = p.clip as { x: number; y: number; width: number; height: number; scale?: number } | undefined;
   const r = await withDebugger(tabId, async (send) => {
     const metrics = await send('Page.getLayoutMetrics');
+    const vp = (await send('Runtime.evaluate', {
+      expression: '({ dpr: window.devicePixelRatio || 1, iw: window.innerWidth, ih: window.innerHeight })',
+      returnByValue: true,
+    }))?.result?.value ?? { dpr: 1, iw: 0, ih: 0 };
+    const dpr = vp.dpr ?? 1;
     let clip = clipIn;
-    let width: number | null = null;
-    let height: number | null = null;
+    let computedW: number;
+    let computedH: number;
     if (fullPage) {
       const cs = metrics.cssContentSize ?? metrics.contentSize;
-      const scale = (p.scale as number) ?? 1;
+      const scale = cssPixel ? 1 / dpr : 1;
       clip = { x: 0, y: 0, width: cs.width, height: cs.height, scale };
-      width = Math.round(cs.width * scale);
-      height = Math.round(cs.height * scale);
+      computedW = cs.width * scale * dpr;
+      computedH = cs.height * scale * dpr;
     } else if (clip) {
-      const scale = clip.scale ?? 1;
-      width = Math.round(clip.width * scale);
-      height = Math.round(clip.height * scale);
+      computedW = clip.width * dpr;
+      computedH = clip.height * dpr;
     } else {
-      const lv = metrics.cssLayoutViewport ?? metrics.layoutViewport;
-      const dpr = (await send('Runtime.evaluate', { expression: 'window.devicePixelRatio', returnByValue: true }))?.result?.value ?? 1;
-      width = Math.round(lv.clientWidth * dpr);
-      height = Math.round(lv.clientHeight * dpr);
+      computedW = vp.iw * dpr;
+      computedH = vp.ih * dpr;
     }
     const params: Record<string, unknown> = { format, captureBeyondViewport: fullPage || Boolean(clip) };
     if (format === 'jpeg' && p.quality !== undefined) params.quality = p.quality;
     if (clip) params.clip = clip;
     const res = await send('Page.captureScreenshot', params);
-    return { base64: res.data as string, width, height };
+    const actual = imageSizeFromBase64(res.data as string, format);
+    return {
+      base64: res.data as string,
+      width: actual?.width ?? Math.round(computedW),
+      height: actual?.height ?? Math.round(computedH),
+    };
   });
   if (!r.ok) return { ok: false, error: { code: 'SCREENSHOT_FAILED', message: r.error.message } };
   const tab = await chrome.tabs.get(tabId).catch(() => null);
