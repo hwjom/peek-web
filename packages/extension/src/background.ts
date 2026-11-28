@@ -5,7 +5,11 @@ import type {
   ContentResponse,
   ExtensionCommand,
   ExtensionRequest,
+  ConsoleEntry,
   NetworkRequestSummary,
+  ScreenshotResult,
+  SnapshotNode,
+  SnapshotResult,
   TabTarget,
   ToolError,
 } from '@peek/protocol';
@@ -25,6 +29,65 @@ let pingTimer: ReturnType<typeof setInterval> | null = null;
 const captures = new Map<number, string>();
 /** captureId -> requestId -> 本地摘要（用于计算 duration 等） */
 const localSummaries = new Map<string, Map<string, NetworkRequestSummary>>();
+
+/** tabId -> 调试会话持有者集合（network / console / 临时命令共存，引用计数归零才 detach） */
+const debugHolders = new Map<number, Set<string>>();
+/** tabId -> 控制台缓冲（console_start 开启） */
+const consoleBuffers = new Map<number, ConsoleEntry[]>();
+const consoleSeq = new Map<number, number>();
+const MAX_CONSOLE_ENTRIES = 1000;
+let transientSeq = 0;
+
+async function acquireDebugger(tabId: number, holder: string): Promise<ToolError | null> {
+  let set = debugHolders.get(tabId);
+  const first = !set || set.size === 0;
+  if (!set) { set = new Set(); debugHolders.set(tabId, set); }
+  set.add(holder);
+  if (first) {
+    try {
+      await chrome.debugger.attach({ tabId }, '1.3');
+    } catch (e) {
+      set.delete(holder);
+      if (set.size === 0) debugHolders.delete(tabId);
+      return {
+        code: 'DEBUGGER_CONFLICT',
+        message: `无法附加调试器（可能已被 DevTools 或其他扩展占用）：${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  }
+  return null;
+}
+
+async function releaseDebugger(tabId: number, holder: string): Promise<void> {
+  const set = debugHolders.get(tabId);
+  if (!set) return;
+  set.delete(holder);
+  if (set.size === 0) {
+    debugHolders.delete(tabId);
+    await chrome.debugger.detach({ tabId }).catch(() => undefined);
+  }
+}
+
+type CdpSend = (method: string, params?: Record<string, unknown>) => Promise<any>;
+
+/** 临时调试会话：复用已有会话（如抓包中），否则 attach，结束按引用计数 release */
+async function withDebugger<T>(
+  tabId: number,
+  fn: (send: CdpSend) => Promise<T>,
+): Promise<{ ok: true; data: T } | { ok: false; error: ToolError }> {
+  const holder = `tmp_${++transientSeq}`;
+  const denied = await acquireDebugger(tabId, holder);
+  if (denied) return { ok: false, error: denied };
+  const send: CdpSend = (method, params = {}) =>
+    chrome.debugger.sendCommand({ tabId }, method, params) as Promise<any>;
+  try {
+    return { ok: true, data: await fn(send) };
+  } catch (e) {
+    return { ok: false, error: { code: 'INTERNAL_ERROR', message: e instanceof Error ? e.message : String(e) } };
+  } finally {
+    await releaseDebugger(tabId, holder);
+  }
+}
 
 /** 扩展 -> 服务 RPC 的等待队列 */
 interface PendingRequest {
@@ -339,6 +402,11 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       if (denied) return { ok: false, error: denied };
       return contentCommand(tabId!, { type: 'dom_action', ...p });
     }
+    case 'drag_prepare': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return contentCommand(tabId!, { type: 'drag_prepare', ...p });
+    }
     case 'page_reload': {
       const denied = await requireAuthorized(tabId!);
       if (denied) return { ok: false, error: denied };
@@ -376,6 +444,76 @@ async function dispatch(command: ExtensionCommand, p: Record<string, unknown>): 
       return contentCommand(tabId!, { type: 'chat_pick', action: p.action ?? 'start' });
     case 'chat_reply':
       return contentCommand(tabId!, { type: 'chat_reply', text: p.text });
+    case 'page_screenshot':
+      return takeScreenshot(tabId!, p);
+    case 'page_snapshot':
+      return takeSnapshot(tabId!, p);
+    case 'page_navigate': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      const url = p.url as string;
+      if (!/^https?:\/\//i.test(url ?? '')) return err('INVALID_ARGUMENT', 'url 必须为 http(s) 地址');
+      return navigateTab(tabId!, url, (p.timeoutMs as number) ?? 20_000);
+    }
+    case 'page_wait_for':
+      return contentCommand(tabId!, { type: 'page_wait_for', ...p });
+    case 'page_rect':
+      return contentCommand(tabId!, { type: 'page_rect', ...p });
+    case 'page_key': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return pressKeys(tabId!, p);
+    }
+    case 'page_mouse': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return mouseAction(tabId!, p);
+    }
+    case 'tab_open': {
+      const url = p.url as string | undefined;
+      const active = p.active !== false;
+      const tab = await chrome.tabs.create({ url: url && url.length ? url : undefined, active });
+      if (tab.id === undefined) return err('INTERNAL_ERROR', '创建标签页失败');
+      if (url && /^https?:\/\//i.test(url)) {
+        await waitTabComplete(tab.id, (p.timeoutMs as number) ?? 20_000);
+      }
+      return { ok: true, data: { tabId: tab.id, windowId: tab.windowId, url: tab.url ?? url ?? '', active } };
+    }
+    case 'tab_close': {
+      const ids = Array.isArray(p.tabIds) ? (p.tabIds as number[]) : p.tabId !== undefined ? [p.tabId as number] : [];
+      if (ids.length === 0) return err('INVALID_ARGUMENT', '需要 tabId 或 tabIds');
+      const closed: number[] = [];
+      for (const id of ids) {
+        await chrome.tabs.remove(id).then(() => closed.push(id)).catch(() => undefined);
+      }
+      return { ok: true, data: { closed, failed: ids.filter((i) => !closed.includes(i)) } };
+    }
+    case 'tab_activate': {
+      const id = p.tabId as number;
+      const tab = await chrome.tabs.update(id, { active: true }).catch(() => null);
+      if (!tab) return err('TAB_NOT_FOUND', `标签页 ${id} 不存在`);
+      if (tab.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+      return { ok: true, data: { tabId: id, active: true } };
+    }
+    case 'page_handle_dialog':
+      return handleDialog(tabId!, p);
+    case 'page_upload_file': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return uploadFile(tabId!, p);
+    }
+    case 'console_start': {
+      const denied = await requireAuthorized(tabId!);
+      if (denied) return { ok: false, error: denied };
+      return startConsole(tabId!);
+    }
+    case 'console_read':
+      return readConsole(
+        tabId!, p.level as string | undefined,
+        (p.limit as number) ?? 100, p.cursor ? Number(p.cursor) : 0,
+      );
+    case 'console_stop':
+      return stopConsole(tabId!);
     default:
       return err('INVALID_ARGUMENT', `未知命令: ${command}`);
   }
@@ -413,15 +551,12 @@ async function startCapture(tabId: number, captureId: string, reload: boolean): 
   if (captures.has(tabId)) {
     return { ok: true, data: { captureId: captures.get(tabId), alreadyActive: true } };
   }
-  try {
-    await chrome.debugger.attach({ tabId }, '1.3');
-  } catch (e) {
-    return err('DEBUGGER_CONFLICT', `无法附加调试器（可能已被 DevTools 或其他扩展占用）：${e instanceof Error ? e.message : String(e)}`);
-  }
+  const denied = await acquireDebugger(tabId, 'network');
+  if (denied) return { ok: false, error: denied };
   try {
     await chrome.debugger.sendCommand({ tabId }, 'Network.enable');
   } catch (e) {
-    await chrome.debugger.detach({ tabId }).catch(() => undefined);
+    await releaseDebugger(tabId, 'network');
     return err('INTERNAL_ERROR', `Network.enable 失败：${e instanceof Error ? e.message : String(e)}`);
   }
   captures.set(tabId, captureId);
@@ -434,16 +569,18 @@ async function stopCapture(tabId: number, reason: string): Promise<ContentRespon
   const captureId = captures.get(tabId);
   captures.delete(tabId);
   if (captureId) localSummaries.delete(captureId);
-  try {
-    await chrome.debugger.detach({ tabId });
-  } catch { /* 已经断开 */ }
+  await releaseDebugger(tabId, 'network');
   if (captureId) sendEvent('capture-stopped', { captureId, tabId, reason });
   return { ok: true, data: { captureId: captureId ?? null, stopped: true } };
 }
 
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId;
-  if (tabId === undefined || !captures.has(tabId)) return;
+  if (tabId === undefined) return;
+  debugHolders.delete(tabId);
+  consoleBuffers.delete(tabId);
+  consoleSeq.delete(tabId);
+  if (!captures.has(tabId)) return;
   const captureId = captures.get(tabId)!;
   captures.delete(tabId);
   localSummaries.delete(captureId);
@@ -451,6 +588,9 @@ chrome.debugger.onDetach.addListener((source, reason) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  debugHolders.delete(tabId);
+  consoleBuffers.delete(tabId);
+  consoleSeq.delete(tabId);
   if (captures.has(tabId)) {
     const captureId = captures.get(tabId)!;
     captures.delete(tabId);
@@ -467,6 +607,14 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
   if (tabId === undefined) return;
+  if (method === 'Page.javascriptDialogOpening') {
+    const pp = (params ?? {}) as Record<string, any>;
+    pendingDialogs.set(tabId, { type: pp.type ?? 'alert', message: pp.message ?? '', defaultPrompt: pp.defaultPrompt });
+  }
+  if (method === 'Page.javascriptDialogClosed') {
+    pendingDialogs.delete(tabId);
+  }
+  if (consoleBuffers.has(tabId)) handleConsoleEvent(tabId, method, (params ?? {}) as Record<string, any>);
   const captureId = captures.get(tabId);
   if (!captureId) return;
   const summaries = localSummaries.get(captureId)!;
@@ -557,6 +705,441 @@ async function getNetworkBodies(
     }
   }
   return { ok: true, data: out };
+}
+
+// ---------------- 截图 ----------------
+
+/** 从图片二进制头解析真实宽高（PNG IHDR / JPEG SOF），解析不出返回 null */
+function imageSizeFromBase64(base64: string, format: 'png' | 'jpeg'): { width: number; height: number } | null {
+  try {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (format === 'png') {
+      if (bytes.length < 24 || bytes[0] !== 0x89 || bytes[1] !== 0x50) return null;
+      return { width: dv.getUint32(16), height: dv.getUint32(20) };
+    }
+    let i = 2;
+    while (i + 9 < bytes.length) {
+      if (bytes[i] !== 0xff) { i++; continue; }
+      const marker = bytes[i + 1];
+      const isSof = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+      if (isSof) return { height: dv.getUint16(i + 5), width: dv.getUint16(i + 7) };
+      const segLen = dv.getUint16(i + 2);
+      i += 2 + segLen;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+async function takeScreenshot(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const format: 'png' | 'jpeg' = p.format === 'jpeg' ? 'jpeg' : 'png';
+  const fullPage = Boolean(p.fullPage);
+  /** 内联整页强制按 CSS 像素（DPR1）出图控体积；其余场景保留原生 DPR */
+  const cssPixel = Boolean(p.cssPixel);
+  const clipIn = p.clip as { x: number; y: number; width: number; height: number; scale?: number } | undefined;
+  const r = await withDebugger(tabId, async (send) => {
+    const metrics = await send('Page.getLayoutMetrics');
+    const vp = (await send('Runtime.evaluate', {
+      expression: '({ dpr: window.devicePixelRatio || 1, iw: window.innerWidth, ih: window.innerHeight })',
+      returnByValue: true,
+    }))?.result?.value ?? { dpr: 1, iw: 0, ih: 0 };
+    const dpr = vp.dpr ?? 1;
+    let clip = clipIn;
+    let computedW: number;
+    let computedH: number;
+    if (fullPage) {
+      const cs = metrics.cssContentSize ?? metrics.contentSize;
+      const scale = cssPixel ? 1 / dpr : 1;
+      clip = { x: 0, y: 0, width: cs.width, height: cs.height, scale };
+      computedW = cs.width * scale * dpr;
+      computedH = cs.height * scale * dpr;
+    } else if (clip) {
+      computedW = clip.width * dpr;
+      computedH = clip.height * dpr;
+    } else {
+      computedW = vp.iw * dpr;
+      computedH = vp.ih * dpr;
+    }
+    const params: Record<string, unknown> = { format, captureBeyondViewport: fullPage || Boolean(clip) };
+    if (format === 'jpeg' && p.quality !== undefined) params.quality = p.quality;
+    if (clip) params.clip = clip;
+    const res = await send('Page.captureScreenshot', params);
+    const actual = imageSizeFromBase64(res.data as string, format);
+    return {
+      base64: res.data as string,
+      width: actual?.width ?? Math.round(computedW),
+      height: actual?.height ?? Math.round(computedH),
+    };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'SCREENSHOT_FAILED', message: r.error.message } };
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const data: ScreenshotResult = {
+    base64: r.data.base64, format, fullPage, tabId,
+    url: tab?.url ?? '', title: tab?.title ?? '',
+    width: r.data.width, height: r.data.height,
+  };
+  return { ok: true, data };
+}
+
+// ---------------- 键盘 / 鼠标（CDP Input，trusted 事件） ----------------
+
+/** 常见键名 -> windowsVirtualKeyCode（CDP 需要；字母数字取大写码） */
+function keyCodeFor(key: string): number {
+  const named: Record<string, number> = {
+    Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46,
+    ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40,
+    Home: 36, End: 35, PageUp: 33, PageDown: 34, Space: 32, ' ': 32,
+    Shift: 16, Control: 17, Alt: 18, Meta: 91,
+  };
+  if (named[key] !== undefined) return named[key];
+  if (key.length === 1) return key.toUpperCase().charCodeAt(0);
+  if (/^F\d{1,2}$/.test(key)) return 111 + Number(key.slice(1));
+  return 0;
+}
+
+async function pressKeys(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const keys = Array.isArray(p.keys) ? (p.keys as string[]) : p.key ? [String(p.key)] : [];
+  if (keys.length === 0) return err('INVALID_ARGUMENT', '需要 key 或 keys');
+  // 可选先聚焦目标元素
+  if (p.elementId || p.selector) {
+    const focus = await contentCommand(tabId, { type: 'dom_action', elementId: p.elementId, selector: p.selector, action: 'focus' });
+    if (!focus.ok) return focus;
+  }
+  const r = await withDebugger(tabId, async (send) => {
+    for (const key of keys) {
+      const code = keyCodeFor(key);
+      const text = key.length === 1 ? key : key === 'Enter' ? '\r' : undefined;
+      await send('Input.dispatchKeyEvent', {
+        type: text ? 'keyDown' : 'rawKeyDown', key, code: key, windowsVirtualKeyCode: code,
+        nativeVirtualKeyCode: code, text, unmodifiedText: text,
+      });
+      await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code });
+    }
+    return { pressed: keys };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: { action: 'press_key', keys, documentToken: null } };
+}
+
+async function mouseAction(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const action = (p.action as string) ?? 'click';
+  const button = (p.button as string) ?? 'left';
+  const clickCount = (p.clickCount as number) ?? 1;
+  let x = p.x as number | undefined;
+  let y = p.y as number | undefined;
+  // 元素定位：取视口中心坐标（CDP Input 用视口 CSS 坐标）
+  if ((p.elementId || p.selector) && (x === undefined || y === undefined)) {
+    const vr = await contentCommand(tabId, { type: 'element_viewport_rect', elementId: p.elementId, selector: p.selector });
+    if (!vr.ok) return vr;
+    const v = vr.data as { x: number; y: number; width: number; height: number };
+    x = v.x + v.width / 2;
+    y = v.y + v.height / 2;
+  }
+  if (x === undefined || y === undefined) return err('INVALID_ARGUMENT', '需要 x/y 或 elementId/selector');
+  const r = await withDebugger(tabId, async (send) => {
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+    if (action === 'move' || action === 'hover') return { x, y, action };
+    if (action === 'down') {
+      await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount });
+      return { x, y, action };
+    }
+    if (action === 'up') {
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount });
+      return { x, y, action };
+    }
+    // click / dblclick
+    const count = action === 'dblclick' ? 2 : clickCount;
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, clickCount: count });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount: count });
+    return { x, y, action };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: { ...r.data, button } };
+}
+
+// ---------------- a11y 快照 ----------------
+
+async function takeSnapshot(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const maxNodes = (p.maxNodes as number) ?? 300;
+  const r = await withDebugger(tabId, async (send) => {
+    const res = await send('Accessibility.getFullAXTree');
+    return (res.nodes ?? []) as any[];
+  });
+  if (!r.ok) return { ok: false, error: { code: 'SNAPSHOT_FAILED', message: r.error.message } };
+  const axNodes = r.data;
+  const byId = new Map<string, any>();
+  for (const n of axNodes) byId.set(n.nodeId, n);
+  const depthOf = (n: any): number => {
+    let d = 0; let cur = n; const seen = new Set<string>();
+    while (cur.parentId && byId.has(cur.parentId) && !seen.has(cur.parentId)) {
+      seen.add(cur.parentId); cur = byId.get(cur.parentId); d++;
+    }
+    return d;
+  };
+  const meaningful = axNodes.filter((n) => !n.ignored && n.role?.value && n.role.value !== 'none');
+  const selected = meaningful.slice(0, maxNodes);
+  const truncated = meaningful.length > maxNodes;
+
+  const nodes: SnapshotNode[] = [];
+  const marks: { ref: string; backendDOMNodeId: number }[] = [];
+  let i = 0;
+  for (const n of selected) {
+    const ref = `s${++i}`;
+    const properties: Record<string, unknown> = {};
+    for (const pr of (n.properties ?? [])) properties[pr.name] = pr.value?.value;
+    nodes.push({
+      ref,
+      role: n.role?.value ?? 'generic',
+      name: n.name?.value ?? '',
+      value: n.value?.value ?? null,
+      description: n.description?.value ?? null,
+      elementId: null,
+      depth: depthOf(n),
+      ignored: false,
+      properties,
+    });
+    if (n.backendDOMNodeId) marks.push({ ref, backendDOMNodeId: n.backendDOMNodeId });
+  }
+
+  // 桥接：给 DOM 节点打临时标记 -> 内容脚本注册成 elementId 并清理标记
+  if (marks.length) {
+    await withDebugger(tabId, async (send) => {
+      for (const m of marks) {
+        try {
+          const { object } = await send('DOM.resolveNode', { backendNodeId: m.backendDOMNodeId });
+          if (!object?.objectId) continue;
+          await send('Runtime.callFunctionOn', {
+            objectId: object.objectId,
+            functionDeclaration: 'function(ref){ this.setAttribute("data-peek-snap", ref); }',
+            arguments: [{ value: m.ref }],
+          });
+        } catch { /* 节点已失效：跳过桥接 */ }
+      }
+    });
+    const collected = await contentCommand(tabId, { type: 'snapshot_collect' });
+    if (collected.ok) {
+      const map = (collected.data as { map: Record<string, string> }).map ?? {};
+      for (const node of nodes) if (map[node.ref]) node.elementId = map[node.ref];
+    }
+  }
+
+  const tree = nodes
+    .map((n) => `${'  '.repeat(n.depth)}- ${n.role}${n.name ? ` "${n.name}"` : ''} [ref=${n.ref}]${n.elementId ? ` [elementId=${n.elementId}]` : ''}`)
+    .join('\n');
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  const ping = await sendToContent(tabId, { type: 'ping' });
+  const documentToken = ping.ok ? ((ping.data as { documentToken?: string }).documentToken ?? '') : '';
+  const data: SnapshotResult = {
+    tabId, documentToken, url: tab?.url ?? '', title: tab?.title ?? '',
+    nodes, tree, total: nodes.length, truncated,
+  };
+  return { ok: true, data };
+}
+
+// ---------------- 页面导航 ----------------
+
+function navigateTab(tabId: number, url: string, timeoutMs: number): Promise<ContentResponse> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (r: ContentResponse) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve(r);
+    };
+    const listener = (updatedId: number, info: chrome.tabs.TabChangeInfo, tab: chrome.tabs.Tab) => {
+      if (updatedId === tabId && info.status === 'complete') {
+        finish({ ok: true, data: { tabId, url: tab?.url ?? url, navigated: true } });
+      }
+    };
+    const timer = setTimeout(
+      () => finish(err('TIMEOUT', `页面在 ${timeoutMs}ms 内未完成加载`, true)),
+      timeoutMs,
+    );
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.update(tabId, { url }).catch((e) => finish(err('NAVIGATION_FAILED', String(e))));
+  });
+}
+
+// ---------------- 标签页管理 / 对话框 / 文件上传 ----------------
+
+function waitTabComplete(tabId: number, timeoutMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(listener);
+      resolve();
+    };
+    const listener = (updatedId: number, info: chrome.tabs.TabChangeInfo) => {
+      if (updatedId === tabId && info.status === 'complete') finish();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    chrome.tabs.onUpdated.addListener(listener);
+    chrome.tabs.get(tabId).then((t) => { if (t.status === 'complete') finish(); }).catch(finish);
+  });
+}
+
+/** tabId -> 最近一个待处理 JS 对话框 */
+const pendingDialogs = new Map<number, { type: string; message: string; defaultPrompt?: string }>();
+
+async function handleDialog(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const accept = p.accept !== false;
+  const promptText = p.promptText as string | undefined;
+  const timeoutMs = (p.timeoutMs as number) ?? 5000;
+  const r = await withDebugger(tabId, async (send) => {
+    await send('Page.enable');
+    // 已有待处理对话框（此前开启过调试会话时捕获）
+    const existing = pendingDialogs.get(tabId);
+    if (existing) {
+      await send('Page.handleJavaScriptDialog', { accept, promptText });
+      pendingDialogs.delete(tabId);
+      return { handled: true, dialog: existing, accept };
+    }
+    // 等待新对话框出现
+    const dialog = await new Promise<{ type: string; message: string; defaultPrompt?: string } | null>((resolve) => {
+      let settled = false;
+      const finish = (v: typeof dialog) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        chrome.debugger.onEvent.removeListener(onEv);
+        resolve(v);
+      };
+      const onEv = (source: chrome.debugger.Debuggee, method: string, params: any) => {
+        if (source.tabId !== tabId || method !== 'Page.javascriptDialogOpening') return;
+        const d = { type: params?.type ?? 'alert', message: params?.message ?? '', defaultPrompt: params?.defaultPrompt };
+        pendingDialogs.set(tabId, d);
+        finish(d);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      chrome.debugger.onEvent.addListener(onEv);
+    });
+    if (!dialog) return { handled: false, reason: 'timeout' };
+    await send('Page.handleJavaScriptDialog', { accept, promptText });
+    pendingDialogs.delete(tabId);
+    return { handled: true, dialog, accept };
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: r.data };
+}
+
+async function uploadFile(tabId: number, p: Record<string, unknown>): Promise<ContentResponse> {
+  const files = Array.isArray(p.files) ? (p.files as string[]) : p.file ? [String(p.file)] : [];
+  if (files.length === 0) return err('INVALID_ARGUMENT', '需要 file 或 files（本机绝对路径）');
+  if (!p.elementId && !p.selector) return err('INVALID_ARGUMENT', '需要 elementId 或 selector 定位 <input type=file>');
+  const r = await withDebugger(tabId, async (send) => {
+    await send('DOM.enable');
+    const doc = await send('DOM.getDocument', { depth: -1, pierce: true });
+    const root = doc.root.nodeId as number;
+    let nodeId: number | undefined;
+    let markedSelector: string | undefined;
+    if (p.selector) {
+      const q = await send('DOM.querySelector', { nodeId: root, selector: p.selector });
+      nodeId = q.nodeId as number;
+    } else {
+      // elementId -> 内容脚本临时标记 -> 选择器查询
+      const mark = await contentCommand(tabId, { type: 'mark_element', elementId: p.elementId });
+      if (!mark.ok) throw new Error(mark.error?.message ?? '元素定位失败');
+      markedSelector = (mark.data as { selector: string }).selector;
+      const q = await send('DOM.querySelector', { nodeId: root, selector: markedSelector });
+      nodeId = q.nodeId as number;
+    }
+    try {
+      if (!nodeId) throw new Error('未找到文件输入元素');
+      await send('DOM.setFileInputFiles', { files, nodeId });
+      return { uploaded: files, count: files.length };
+    } finally {
+      if (markedSelector) await contentCommand(tabId, { type: 'unmark_element', selector: markedSelector }).catch(() => undefined);
+    }
+  });
+  if (!r.ok) return { ok: false, error: { code: 'INTERNAL_ERROR', message: r.error.message } };
+  return { ok: true, data: r.data };
+}
+
+// ---------------- 控制台采集 ----------------
+
+async function startConsole(tabId: number): Promise<ContentResponse> {
+  if (consoleBuffers.has(tabId)) return { ok: true, data: { tabId, alreadyActive: true } };
+  const denied = await acquireDebugger(tabId, 'console');
+  if (denied) return { ok: false, error: denied };
+  try {
+    await chrome.debugger.sendCommand({ tabId }, 'Runtime.enable');
+    await chrome.debugger.sendCommand({ tabId }, 'Log.enable');
+  } catch (e) {
+    await releaseDebugger(tabId, 'console');
+    return err('INTERNAL_ERROR', `控制台启用失败：${e instanceof Error ? e.message : String(e)}`);
+  }
+  consoleBuffers.set(tabId, []);
+  consoleSeq.set(tabId, 0);
+  return { ok: true, data: { tabId, started: true } };
+}
+
+function readConsole(tabId: number, level: string | undefined, limit: number, sinceSeq: number): ContentResponse {
+  const buf = consoleBuffers.get(tabId);
+  if (!buf) return err('CONSOLE_NOT_STARTED', '该标签页未开启控制台采集，请先 console_start');
+  const items = buf.filter((e) => (level ? e.level === level : true) && e.seq > sinceSeq);
+  const page = items.slice(0, limit);
+  const nextCursor = page.length ? String(page[page.length - 1].seq) : null;
+  return { ok: true, data: { tabId, active: true, total: items.length, entries: page, nextCursor } };
+}
+
+async function stopConsole(tabId: number): Promise<ContentResponse> {
+  const had = consoleBuffers.has(tabId);
+  consoleBuffers.delete(tabId);
+  consoleSeq.delete(tabId);
+  await releaseDebugger(tabId, 'console');
+  return { ok: true, data: { tabId, stopped: had } };
+}
+
+function normalizeLevel(l: string): ConsoleEntry['level'] {
+  const map: Record<string, ConsoleEntry['level']> = {
+    warning: 'warn', verbose: 'verbose', debug: 'debug', info: 'info', error: 'error', log: 'log',
+  };
+  return map[l] ?? 'log';
+}
+
+function pushConsole(tabId: number, entry: Omit<ConsoleEntry, 'seq'>): void {
+  const buf = consoleBuffers.get(tabId);
+  if (!buf) return;
+  const seq = (consoleSeq.get(tabId) ?? 0) + 1;
+  consoleSeq.set(tabId, seq);
+  buf.push({ seq, ...entry });
+  if (buf.length > MAX_CONSOLE_ENTRIES) buf.splice(0, buf.length - MAX_CONSOLE_ENTRIES);
+}
+
+function handleConsoleEvent(tabId: number, method: string, p: Record<string, any>): void {
+  if (method === 'Runtime.consoleAPICalled') {
+    const args = (p.args ?? []) as any[];
+    const text = args
+      .map((a) => (a.value !== undefined ? String(a.value) : (a.description ?? a.unserializableValue ?? `[${a.type}]`)))
+      .join(' ');
+    const frame = p.stackTrace?.callFrames?.[0];
+    pushConsole(tabId, {
+      source: 'console', level: normalizeLevel(p.type ?? 'log'), text,
+      url: frame?.url ?? null, lineNumber: frame?.lineNumber ?? null, timestamp: p.timestamp ?? Date.now(),
+    });
+  } else if (method === 'Runtime.exceptionThrown') {
+    const d = p.exceptionDetails ?? {};
+    pushConsole(tabId, {
+      source: 'exception', level: 'error',
+      text: d.exception?.description ?? d.text ?? 'Uncaught exception',
+      url: d.url ?? null, lineNumber: d.lineNumber ?? null, timestamp: p.timestamp ?? Date.now(),
+    });
+  } else if (method === 'Log.entryAdded') {
+    const e = p.entry ?? {};
+    pushConsole(tabId, {
+      source: 'log', level: normalizeLevel(e.level ?? 'log'), text: e.text ?? '',
+      url: e.url ?? null, lineNumber: e.lineNumber ?? null, timestamp: e.timestamp ?? Date.now(),
+    });
+  }
 }
 
 // ---------------- Popup 消息 ----------------

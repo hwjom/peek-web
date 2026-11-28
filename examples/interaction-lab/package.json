@@ -1,0 +1,23 @@
+{
+  "name": "interaction-lab",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "交互命令测试场景：纯业务 UI，不接入任何 peek 适配器（输入/下拉/拖拽/键盘/对话框/文件上传/多页）",
+  "scripts": {
+    "dev": "vite --port 5180",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11"
+  }
+}

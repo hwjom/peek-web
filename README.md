@@ -107,6 +107,28 @@ AI ──reply_to_user──> 页面对话面板展示回复（面板关闭则�
 7. `image_list` → `image_export` 到指定目录，核对 manifest.json
 8. 异常路径：未授权操作、未连接调用、导航后旧 elementId、抓包前已发生的请求
 
+### 新增命令（截图 / 快照 / 导航 / 等待 / 控制台）
+
+9. `page_screenshot`（视口）→ 内联图片；`fullPage=true` 整页（DPR1）；`elementId`/`selector` 元素截图；超 1MB 应报错指引 export
+10. `page_screenshot_export` → 产物目录落盘，核对 artifacts 路径与尺寸；`directory` 自定义目录
+11. `page_snapshot` → a11y 树 + ref；节点 elementId 可直接 `dom_read`/`dom_action`；确认页面残留 `data-peek-snap` 已清理
+12. 授权后 `page_navigate`（http(s)）→ 等待加载完成；`page_wait_for`（selector/text）→ 命中与超时两条路径
+13. `console_start` → 页面制造 console/异常 → `console_read`（level 过滤、cursor 续读）→ `console_stop`
+14. 共存与回收：抓包中截图/快照不中断抓包；console 与 network 同开同关，调试提示条随最后一个会话释放消失；DevTools 占用 → DEBUGGER_CONFLICT
+
+### 新增命令（交互：悬停 / 选择 / 勾选 / 按键 / 拖拽 / 鼠标 / 标签 / 对话框 / 上传）
+
+> 测试台：`examples/interaction-lab`（端口 5180，纯业务页面，无 peek 适配器，验证业务零侵入）。
+
+15. `dom_action` 扩展动作：`hover` 派发 pointer/mouse 悬停事件；`select` 按 option value/text/label 或 index 命中并派发 input/change；`focus`；`check` 修正 checkbox/radio 状态
+16. `page_press_key`：先聚焦元素再走 CDP `Input.dispatchKeyEvent`（trusted）；单键 `key` 或序列 `keys`（Enter/Tab/方向键/单字符）；回显 keydown 的 key/code
+17. `dom_drag`：构造 `DataTransfer`，源 dragstart → 目标 dragenter/dragover/drop → 源 dragend；核对待办/完成两列与文本回传
+18. `page_mouse`：元素中心或纯视口坐标（CSS 像素）；`click/dblclick/move/hover/down/up`，button left/right/middle；离屏元素先滚动到视口中央再取坐标
+19. `browser_open_tab`（url/active/timeoutMs）→ `browser_list_tabs` → `browser_activate_tab` → 读取新页 → `browser_close_tab`（单 tabId 或 tabIds[]），确认无残留标签
+20. `page_handle_dialog`：alert/confirm/prompt 三类；`accept` 与 `promptText` 透传；等待 `Page.javascriptDialogOpening`，超时返回 timeout；触发与处理需在调试会话挂上后进行
+21. `page_upload_file`：selector/elementId 定位 `<input type=file>`，CDP `DOM.setFileInputFiles`；核对文件名与大小回显，标记位用完即清
+22. 隔阂核对：既有 `react-playground/src` 与适配器源码未改；interaction-lab 为纯新增，不导入任何 `@peek` 包；交互命令不读取业务侧定位钩子
+
 ## 双向源码定位（开发态）
 
 页面 ⇄ 源码的双向定位，依赖页面接入开发态适配器（当前支持 **React 18 + 开发构建**；React 19 移除了 `fiber._debugSource`，暂不支持）。

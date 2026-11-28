@@ -1,0 +1,32 @@
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC', sans-serif;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #f5f6f8; color: #1f2328; }
+.shell { max-width: 960px; margin: 0 auto; padding: 24px 20px 80px; }
+.topnav { font-weight: 700; color: #475467; margin-bottom: 16px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: #667085; margin: 0 0 24px; font-size: 13px; }
+.card { background: #fff; border: 1px solid #e4e7ec; border-radius: 12px; padding: 18px 20px; margin-bottom: 18px; }
+.card h2 { font-size: 15px; margin: 0 0 12px; color: #344054; }
+.row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+label { font-size: 13px; color: #475467; min-width: 72px; }
+input[type='text'], input[type='email'], textarea, select {
+  border: 1px solid #d0d5dd; border-radius: 8px; padding: 8px 10px; font-size: 14px; min-width: 220px;
+}
+textarea { min-height: 64px; width: 100%; }
+button { border: 1px solid #d0d5dd; background: #fff; border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer; }
+button.primary { background: #1570ef; border-color: #1570ef; color: #fff; }
+.output { background: #f2f4f7; border-radius: 8px; padding: 10px 12px; font-size: 13px; color: #344054; min-height: 20px; white-space: pre-wrap; }
+.tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; background: #ecfdf3; color: #067647; }
+.hover-zone { width: 220px; height: 90px; border: 2px dashed #98a2b3; border-radius: 10px; display: flex; align-items: center; justify-content: center; color: #667085; }
+.hover-zone.is-hover { border-color: #1570ef; background: #eff8ff; color: #1570ef; }
+.drag-wrap { display: flex; gap: 16px; }
+.drop-col { flex: 1; min-height: 140px; border: 1px solid #e4e7ec; border-radius: 10px; padding: 10px; background: #fcfcfd; }
+.drop-col.over { border-color: #1570ef; background: #eff8ff; }
+.drag-item { padding: 10px 12px; margin: 6px 0; background: #fff; border: 1px solid #d0d5dd; border-radius: 8px; cursor: grab; }
+.drag-item.dragging { opacity: .5; }
+.keylog { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+a.link { color: #1570ef; text-decoration: none; }
+a.link:hover { text-decoration: underline; }
