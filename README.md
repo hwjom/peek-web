@@ -195,3 +195,5 @@ pnpm dev:ext      # 扩展 watch 构建（改完需在 chrome://extensions 点�
 pnpm dev:server   # 服务 tsc watch（重启 MCP 客户端生效）
 pnpm typecheck
 ```
+
+<!-- SSH 推送通道验证（2026-11-30）：仅注释，无业务改动 -->
