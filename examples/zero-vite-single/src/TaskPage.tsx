@@ -26,10 +26,10 @@ function pickDone<
 }
 
 const TASKS: Task[] = [
-  { id: 'T-01', title: '接入营销中台', owner: '伟杰', priority: 'high', done: true },
+  { id: 'T-01', title: '接入营销中台', owner: '书宇', priority: 'high', done: true },
   { id: 'T-02', title: 'H5 活动页编辑器', owner: '晓青', priority: 'medium', done: false },
   { id: 'T-03', title: '年报动画调研', owner: '子墨', priority: 'low', done: false },
-  { id: 'T-04', title: 'Schema 渲染优化', owner: '伟杰', priority: 'high', done: true },
+  { id: 'T-04', title: 'Schema 渲染优化', owner: '书宇', priority: 'high', done: true },
 ];
 
 interface BadgeProps {
